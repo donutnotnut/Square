@@ -202,9 +202,11 @@ fun rememberPlaybackState(
                 hasItem = player.currentMediaItem != null,
                 mediaId = player.currentMediaItem?.mediaId,
                 title = metadata.title?.toString().orEmpty(),
-                artist = metadata.artist?.toString().orEmpty(),
+                artist = dev.lelonio.square.playback.artistOf(metadata),
                 album = metadata.albumTitle?.toString().orEmpty(),
-                artworkUrl = metadata.artworkUri?.toString(),
+                // The session hands covers out as the app's own addresses for
+                // Android Auto; the screens keep loading the web one.
+                artworkUrl = dev.lelonio.square.playback.CarArtwork.toWeb(metadata.artworkUri)?.toString(),
                 explicit = metadata.extras
                     ?.getBoolean(dev.lelonio.square.ui.EXTRA_EXPLICIT) == true,
                 isPlaying = player.isPlaying,
@@ -309,7 +311,7 @@ fun rememberQueue(player: Player?): State<List<QueueEntry>> {
                     index = index,
                     uri = player.getMediaItemAt(index).mediaId,
                     title = metadata.title?.toString().orEmpty(),
-                    artist = metadata.artist?.toString().orEmpty(),
+                    artist = dev.lelonio.square.playback.artistOf(metadata),
                     isCurrent = index == current,
                     played = index < current,
                     recommended = metadata.extras?.getBoolean(dev.lelonio.square.data.SmartShuffle.RECOMMENDED) == true,

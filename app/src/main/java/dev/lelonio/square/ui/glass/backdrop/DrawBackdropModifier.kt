@@ -46,8 +46,6 @@ import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.util.fastCoerceIn
 import androidx.compose.ui.unit.toSize
 import dev.lelonio.square.ui.glass.backdrop.backdrops.LayerBackdrop
-import dev.lelonio.square.ui.glass.backdrop.backdrops.backdropVersionOf
-import dev.lelonio.square.ui.glass.backdrop.backdrops.primaryLayerOf
 import dev.lelonio.square.ui.glass.backdrop.highlight.Highlight
 import dev.lelonio.square.ui.glass.backdrop.highlight.HighlightElement
 import dev.lelonio.square.ui.glass.backdrop.internal.ShapeProvider
@@ -410,7 +408,6 @@ private class DrawBackdropNode(
         compositingStrategy = androidx.compose.ui.graphics.CompositingStrategy.Offscreen
     }
 
-    private var latestCoordinates: LayoutCoordinates? = null
     private var layoutCoordinates: LayoutCoordinates? by mutableStateOf(null, neverEqualPolicy())
 
     private var padding by mutableFloatStateOf(0f)
@@ -425,32 +422,24 @@ private class DrawBackdropNode(
     private var recordedBackdropVersion: Int? = null
     private var recordedBackdropOffset: Offset? = null
     private var recordedBackdropSize: IntSize = IntSize.Zero
-    private var recordedLayoutSize: IntSize = IntSize.Zero
 
-    private fun currentBackdropVersion(): Int? = backdropVersionOf(backdrop)
+    private fun currentBackdropVersion(): Int? = (backdrop as? LayerBackdrop)?.contentVersion
 
     /** True if [rect] falls entirely inside a region [backdrop] declared static
      *  this generation — see [LayerBackdrop.isFullyStatic]. */
     private fun isFullyStatic(rect: Rect): Boolean =
         (backdrop as? LayerBackdrop)?.isFullyStatic(rect) == true
 
-    private fun computeBackdropOffset(selfCoordinates: LayoutCoordinates): Offset? {
-        val source = primaryLayerOf(backdrop) ?: return null
+    /** Position of this surface within the backdrop source's coordinate space. */
+    private fun currentBackdropOffset(): Offset? {
+        val source = backdrop as? LayerBackdrop ?: return null
         val sourceCoordinates = source.layerCoordinates ?: return null
-        if (!sourceCoordinates.isAttached || !selfCoordinates.isAttached) return null
+        val selfCoordinates = layoutCoordinates ?: return null
         return try {
             sourceCoordinates.localPositionOf(selfCoordinates)
         } catch (_: Exception) {
             null
         }
-    }
-
-    /** Position of this surface within the backdrop source's coordinate space. */
-    private fun currentBackdropOffset(): Offset? {
-        // Observe layoutCoordinates so genuine position/size changes invalidate draw().
-        val observed = layoutCoordinates
-        val selfCoordinates = latestCoordinates ?: observed ?: return null
-        return computeBackdropOffset(selfCoordinates)
     }
 
     private val recordBackdropBlock: (DrawScope.() -> Unit) = {
@@ -470,7 +459,7 @@ private class DrawBackdropNode(
             with(backdrop) {
                 drawBackdrop(
                     density = effectScope,
-                    coordinates = latestCoordinates ?: layoutCoordinates,
+                    coordinates = layoutCoordinates,
                     layerBlock = layerBlock
                 )
             }
@@ -494,7 +483,6 @@ private class DrawBackdropNode(
      */
     /** True on the previous frame; see the hand-over in [drawBackdropLayer]. */
     private var wasHolding = false
-    private var wasHeldWhileMoving = false
 
     /** Whether the capture in hand was taken while a backdrop showed a picture. */
     private var recordedFromStill = false
@@ -584,7 +572,6 @@ private class DrawBackdropNode(
         }
         recordedBackdropOffset = offset
         recordedBackdropSize = recordSize
-        recordedLayoutSize = (latestCoordinates ?: layoutCoordinates)?.size ?: IntSize.Zero
 
         val pool = loopPool ?: HashMap<Int, GraphicsLayer>().also { loopPool = it }
         var recorded = false
@@ -675,15 +662,13 @@ private class DrawBackdropNode(
             val now = System.nanoTime()
             val stills = dev.lelonio.square.ui.perf.FrameRate.stills > 0
             val pictures = dev.lelonio.square.ui.perf.FrameRate.pagePictures
-            val heldWhileMovingNow = heldWhileMoving()
-            val heldLongEnough = !dev.lelonio.square.ui.perf.FrameRate.freezeAll &&
-                !stills && !pictures && !heldWhileMovingNow &&
+            val heldLongEnough = !dev.lelonio.square.ui.perf.FrameRate.freezeAll && !stills && !pictures &&
                 (now - lastRecordedAt) / 1_000_000f >= (effectScope.holdRefreshMillis ?: HoldRefreshMillis)
             val frozenNow = frozen()
             val holding = frozenNow &&
                 hasRecording &&
                 !heldLongEnough &&
-                (!geometryChanged || heldWhileMovingNow)
+                (!geometryChanged || heldWhileMoving())
 
             // Coming out of a hold always takes a fresh capture, whether or not
             // anything else says to.
@@ -695,20 +680,20 @@ private class DrawBackdropNode(
             // artwork that had long since moved on, in a screen where nothing
             // was moving to correct it.
             val refreshAfterHold = wasHolding && !holding
-            val contentMoved = (geometryChanged || versionChanged) && !versionChangeIsElsewhere
 
+            // Likewise a capture taken while held, which may be the surface's
+            // first: a pane drawn once on the first frame of the player's
+            // travel and never again is not holding anything, and kept that
+            // frame's reflection for good.
             // A backdrop came to show a picture, or stopped: take it once.
             val stillsChanged = recordedStillsGeneration != dev.lelonio.square.ui.perf.FrameRate.stillsGeneration
             val needsRecord = when {
                 holding && stillsChanged -> true
                 !holding && recordedFromStill && dev.lelonio.square.ui.perf.FrameRate.stills == 0 -> true
                 holding -> false
-                // Ending a morph hold only needs a fresh capture when the source or
-                // geometry actually changed; re-recording unchanged glass triggers a
-                // 50ms+ burst of frost shaders across every surface on the landing frame.
-                refreshAfterHold -> if (wasHeldWhileMoving) contentMoved else true
-                recordedWhileFrozen && !frozenNow -> if (wasHeldWhileMoving) contentMoved else true
-                else -> contentMoved
+                refreshAfterHold -> true
+                recordedWhileFrozen && !frozenNow -> true
+                else -> (geometryChanged || versionChanged) && !versionChangeIsElsewhere
             }
 
             // A hold that kept back a capture has to be drawn again once it
@@ -717,7 +702,7 @@ private class DrawBackdropNode(
             // and the glass of each group of controls kept the outlines it had
             // halfway up, copies of the buttons standing over them in a still
             // player. One more frame is asked for when the hold is due to end.
-            if (frozenNow && !heldWhileMovingNow && !stills && !pictures && (holding || needsRecord)) {
+            if (frozenNow && (holding || needsRecord)) {
                 scheduleHoldEnd(effectScope.holdRefreshMillis ?: HoldRefreshMillis)
             }
 
@@ -746,7 +731,7 @@ private class DrawBackdropNode(
                 handoverMillis = StillHandoverMillis
                 layer = fresh
             }
-            val endingHold = !leavingStill && refreshAfterHold && needsRecord && !wasHeldWhileMoving && effectScope.handsOver
+            val endingHold = !leavingStill && refreshAfterHold && effectScope.handsOver
             if (endingHold) {
                 handoverMillis = HandoverMillis
                 val keeper = handoverLayer
@@ -759,7 +744,6 @@ private class DrawBackdropNode(
                 handoverStartedAt = System.nanoTime()
             }
             wasHolding = holding
-            wasHeldWhileMoving = holding && heldWhileMovingNow
 
             if (needsRecord) {
                 recordLayer(
@@ -774,7 +758,6 @@ private class DrawBackdropNode(
                 recordedWhileFrozen = frozenNow
                 recordedBackdropOffset = offset
                 recordedBackdropSize = recordSize
-                recordedLayoutSize = (latestCoordinates ?: layoutCoordinates)?.size ?: IntSize.Zero
                 lastRecordedAt = now
             }
 
@@ -910,24 +893,8 @@ private class DrawBackdropNode(
     override fun onGloballyPositioned(coordinates: LayoutCoordinates) {
         if (coordinates.isAttached) {
             if (backdrop.isCoordinatesDependent) {
-                latestCoordinates = coordinates
-                val neverRecorded = recordedBackdropSize == IntSize.Zero
-                // Skip invalidating draw() (and its Offscreen RenderEffect layer)
-                // while holding a morph capture or when offset & size relative to
-                // the backdrop source did not change (e.g. whole-screen translation).
-                val holdingMorph = !neverRecorded && frozen() && heldWhileMoving()
-                if (!holdingMorph) {
-                    val newOffset = computeBackdropOffset(coordinates)
-                    val movedOrResized = neverRecorded ||
-                        coordinates.size != recordedLayoutSize ||
-                        newOffset == null ||
-                        newOffset != recordedBackdropOffset
-                    if (movedOrResized) {
-                        layoutCoordinates = coordinates
-                    }
-                }
+                layoutCoordinates = coordinates
             } else {
-                latestCoordinates = null
                 if (layoutCoordinates != null) {
                     layoutCoordinates = null
                 }
@@ -982,12 +949,10 @@ private class DrawBackdropNode(
         clearLoopPool()
 
         effectScope.reset()
-        latestCoordinates = null
         layoutCoordinates = null
         exportedBackdrop?.layerCoordinates = null
         recordedBackdropVersion = null
         recordedBackdropOffset = null
         recordedBackdropSize = IntSize.Zero
-        recordedLayoutSize = IntSize.Zero
     }
 }

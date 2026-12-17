@@ -130,6 +130,7 @@
     <string name="mix_auto">Auto</string>
     <string name="mix_overlap">%1$d s</string>
     <string name="copy_link">Copy link</string>
+    <string name="share_song">Share song</string>
     <string name="remove_from_playlist">Remove from playlist</string>
     <string name="queued">Queued</string>
     <string name="added_to">Added to %1$s</string>
@@ -297,6 +298,11 @@
     <string name="update_installing">Waiting for you to confirm</string>
     <string name="update_needs_permission">Allow installing — tap</string>
     <string name="update_failed">Not now — tap to retry</string>
+    <string name="update_signed_differently">This copy of Square is signed differently from the releases on GitHub, so Android refuses to update it. Uninstall Square once, then install the latest version from the releases page. Updates work from then on.</string>
+    <string name="update_no_space">Not enough space on the phone to install the update.</string>
+    <string name="update_did_not_install">Android did not install the update. Try again, or install it from the releases page.</string>
+    <string name="update_open_releases">Open releases</string>
+    <string name="update_reinstall">Reinstall from GitHub — tap</string>
     <string name="quality">Audio quality</string>
     <string name="backend">Source</string>
     <string name="backend_spotify">Spotify</string>
@@ -447,6 +453,7 @@
     <string name="glass_where_bar">Glass on the bottom bar</string>
     <string name="glass_where_mini_player">Glass on the playing bar</string>
     <string name="glass_where_player">Glass in the player</string>
+    <string name="glass_clear_player">Faster player glass</string>
     <string name="glass_reset">Back to the profile</string>
 
     <string name="bar_folds">Bar folds away</string>
@@ -819,4 +826,26 @@
     <string name="wrapped_go">Let’s go!</string>
     <string name="wrapped_chip" translatable="false">Wrapped</string>
     <string name="wrapped_for_you">Your top songs</string>
+    <string name="lyrics_syllable">Syllable by syllable</string>
+    <string name="lyrics_sync_mode">Sync</string>
+    <string name="lyrics_sync_syllable">Syllable</string>
+    <string name="lyrics_sync_word">Word</string>
+    <string name="lyrics_sync_line">Line</string>
+    <string name="lyrics_overlapping">Overlapping lines</string>
+    <string name="lyrics_overlapping_summary">Keep duet and overlapping lines lit together</string>
+    <string name="lyrics_presets">Animation presets</string>
+    <string name="lyrics_preset_default">Default</string>
+    <string name="lyrics_preset_energy">High energy</string>
+    <string name="lyrics_preset_dreamy">Dreamy glow</string>
+    <string name="lyrics_preset_minimal">Minimal</string>
+    <string name="lyrics_inactive_blur">Blur on other lines</string>
+    <string name="lyrics_glow_intensity">Glow</string>
+    <string name="lyrics_glow_radius">Glow radius</string>
+    <string name="lyrics_jump">Jump</string>
+    <string name="lyrics_size">Lyrics size</string>
+    <string name="lyrics_recenter">Back to the song</string>
+    <string name="lyrics_in_notification">Line in the notification</string>
+    <string name="lyrics_in_notification_summary">Show the line being sung under the title in the notification and on the lock screen</string>
+    <string name="glass_bar_blur">Blurred top bar</string>
+    <string name="glass_group_effects">Effects</string>
 </resources>
