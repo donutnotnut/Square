@@ -142,8 +142,15 @@ class SoloistPlayer(
     /** Where the song began was learned after its time was given out: said as a jump. */
     private var resync = false
 
-    /** Looks again once a song waited for may be shown playing regardless. */
-    private val recheck = Runnable { invalidateState() }
+    /** Looks again until a song waited for is ready, then resyncs the UI clock. */
+    private val recheck: Runnable = object : Runnable {
+        override fun run() {
+            val stillWaiting = awaitingSong()
+            if (!stillWaiting) resync = true
+            invalidateState()
+            if (stillWaiting) main.postDelayed(this, AWAIT_RECHECK_MS)
+        }
+    }
 
     /** Stopped for another player: Soloist's own play meanwhile is not the listener's. */
     private var stoppedForOther = false
@@ -522,7 +529,17 @@ class SoloistPlayer(
         if (frozen != null) return false
         val now = System.currentTimeMillis()
         if (awaitSince > 0) {
-            if (now - awaitSince > AWAIT_MAX_MS) {
+            val elapsed = now - awaitSince
+            // If Soloist already reported the new track playing with a valid anchor
+            // and no audio gap is open (e.g. gapless / automix transition without a flush),
+            // don't stay stuck buffering for the full 15s timeout.
+            val gaplessReady = state.trackSerial != awaitSerial &&
+                state.isActuallyPlaying &&
+                state.heard &&
+                state.anchorUri == state.uri &&
+                !SoloistAudio.gapOpen &&
+                elapsed > GAPLESS_AWAIT_GRACE_MS
+            if (elapsed > AWAIT_MAX_MS || gaplessReady) {
                 awaitSince = 0
             } else if (state.trackSerial != awaitSerial && state.beganAt < awaitSince) {
                 return true
@@ -595,11 +612,19 @@ class SoloistPlayer(
         }
     }
 
-    /** Reads the songs Soloist named without describing, once each. */
+    /** Reads the songs Soloist named without describing (or without duration), once each. */
     private fun describeUnknown() {
         nameUnknownContext()
         val missing = (listOfNotNull(state.song) + state.previous.map { it.song } + state.upcoming.take(MAX_UPCOMING).map { it.song })
-            .filter { it.name.isEmpty() && it.uri !in known && it.uri !in asked && it.uri.startsWith("spotify:track:") }
+            .filter { song ->
+                val missingName = song.name.isEmpty() && song.uri !in known
+                val missingCurrentDuration = song.uri == state.uri &&
+                    song.durationMs <= 0L &&
+                    (known[song.uri]?.durationMs ?: 0L) <= 0L
+                (missingName || missingCurrentDuration) &&
+                    song.uri !in asked &&
+                    song.uri.startsWith("spotify:track:")
+            }
             .map { it.uri }.distinct()
         if (missing.isEmpty()) return
         asked += missing
@@ -2038,6 +2063,9 @@ class SoloistPlayer(
                     .setMediaMetadata(described.buildUpon().setExtras(extras).build()).build()
             }
         }
+        val resolvedDuration = song.durationMs.takeIf { it > 0 }
+            ?: known[song.uri]?.durationMs?.takeIf { it > 0 }
+            ?: state.durationMs.takeIf { it > 0 && song.uri == state.uri }
         return MediaItem.Builder()
             .setMediaId(song.uri)
             .setUri(song.uri)
@@ -2046,7 +2074,7 @@ class SoloistPlayer(
                     .setTitle(song.name)
                     .setArtist(song.artists.joinToString(", ") { it.first })
                     .setAlbumTitle(song.album.takeIf { it.isNotEmpty() })
-                    .setDurationMs(song.durationMs.takeIf { it > 0 })
+                    .setDurationMs(resolvedDuration)
                     .setArtworkUri(song.coverUrl?.let(android.net.Uri::parse))
                     .setExtras(
                         Bundle().apply {
@@ -2165,7 +2193,9 @@ class SoloistPlayer(
 
         /** More than this is no song's start Square has the music for; see holdUntilHeard. */
         private const val HELD_MAX_MS = 15_000.0
-        private const val AWAIT_RECHECK_MS = 1_000L
+        private const val AWAIT_RECHECK_MS = 500L
+        /** How long to wait before trusting a gapless playing state with no audioBegan flush. */
+        private const val GAPLESS_AWAIT_GRACE_MS = 1_500L
 
         /** Below this a song not heard yet is shown at its start; see [startOf]. */
         private const val SONG_START_MS = 2_000L

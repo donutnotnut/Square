@@ -324,6 +324,12 @@ object SoloistEngine {
     @Volatile
     private var socket: WebSocket? = null
 
+    @Volatile
+    private var socketPort: Int = 0
+
+    @Volatile
+    private var socketReconnecting = false
+
     private var codec: String? = null
     private var bitrate: Int? = null
 
@@ -463,6 +469,7 @@ object SoloistEngine {
 
     @Synchronized
     fun stop() {
+        socketPort = 0
         socket?.close(1000, null)
         socket = null
         process?.let { running ->
@@ -825,10 +832,13 @@ object SoloistEngine {
     // ------------------------------------------------------------- WebSocket
 
     private fun connect(port: Int) {
+        socketPort = port
         val request = Request.Builder().url("ws://127.0.0.1:$port").build()
         socket = client.newWebSocket(request, object : WebSocketListener() {
             override fun onOpen(webSocket: WebSocket, response: Response) {
+                socketReconnecting = false
                 queueAsked = 0
+                webSocket.send(JSONObject().put("type", "command").put("command", "get_state").toString())
                 webSocket.send(JSONObject().put("type", "command").put("command", "get_queue").put("limit", 0).toString())
             }
 
@@ -841,11 +851,35 @@ object SoloistEngine {
                     .onFailure { Log.w(TAG, "event not understood: $text", it) }
             }
 
+            override fun onClosed(webSocket: WebSocket, code: Int, reason: String) {
+                if (socket === webSocket) socket = null
+                scheduleReconnect(port)
+            }
+
             override fun onFailure(webSocket: WebSocket, t: Throwable, response: Response?) {
                 Log.w(TAG, "socket failed: $t")
                 if (socket === webSocket) socket = null
+                scheduleReconnect(port)
             }
         })
+    }
+
+    /** Reconnects to Soloist's local WebSocket if it dropped while the process is still alive. */
+    private fun scheduleReconnect(port: Int) {
+        if (port <= 0 || socketPort != port || process?.isAlive != true) return
+        if (socketReconnecting) return
+        socketReconnecting = true
+        thread(name = "soloist-ws-reconnect") {
+            try {
+                Thread.sleep(1_000)
+                if (socket == null && socketPort == port && process?.isAlive == true) {
+                    Log.i(TAG, "reconnecting Soloist socket on port $port")
+                    connect(port)
+                }
+            } finally {
+                socketReconnecting = false
+            }
+        }
     }
 
     /**
@@ -918,8 +952,14 @@ object SoloistEngine {
                     val trusted = told != null && (changed || it.anchor == null || it.anchorUri != uri)
                     val anchor = when {
                         trusted -> fit(told)
-                        changed -> null
+                        changed -> Anchor(0, now, 1.0)
                         else -> it.anchor
+                    }
+                    val reportedDuration = duration(item)
+                    val nextDuration = when {
+                        reportedDuration > 0 -> reportedDuration
+                        changed -> 0L
+                        else -> it.durationMs
                     }
                     it.copy(
                         loggedIn = true,
@@ -927,9 +967,13 @@ object SoloistEngine {
                         uri = uri,
                         song = item?.let(::song)?.takeIf { s -> s.uri.isNotEmpty() },
                         contextUri = event.optJSONObject("context")?.optString("uri")?.takeIf(String::isNotEmpty),
-                        durationMs = duration(item),
+                        durationMs = nextDuration,
                         anchor = held(anchor, status),
-                        anchorUri = if (anchor != null) uri else null,
+                        anchorUri = when {
+                            trusted -> uri
+                            changed -> null
+                            else -> it.anchorUri
+                        },
                         heard = heardAfter(it, changed, status),
                         songAt = if (changed) now else it.songAt,
                         active = event.optBoolean("is_active", it.active),
@@ -946,11 +990,12 @@ object SoloistEngine {
                 val changed = uri != _state.value.uri
                 val now = System.currentTimeMillis()
                 if (changed) songChanged(now, uri)
+                val reportedDuration = duration(item)
                 _state.update {
                     it.copy(
                         uri = uri,
                         song = item?.let(::song)?.takeIf { s -> s.uri.isNotEmpty() },
-                        durationMs = duration(item),
+                        durationMs = if (reportedDuration > 0) reportedDuration else if (changed) 0L else it.durationMs,
                         trackSerial = it.trackSerial + 1,
                         // Another song: the last one's place is no place in
                         // it. Kept, the new song began where the old one was,
