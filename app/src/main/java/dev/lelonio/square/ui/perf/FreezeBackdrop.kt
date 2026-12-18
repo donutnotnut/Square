@@ -32,7 +32,6 @@ import kotlinx.coroutines.flow.collectLatest
  */
 @Composable
 fun FreezeBackdrop(backdrop: LayerBackdrop, key: Any?, progress: () -> Float, name: String = "") {
-    if (!DeviceTier.midRange) return
     val currentKey = rememberUpdatedState(key)
     val kept = remember(backdrop) { arrayOfNulls<Any?>(2) } // [picture, its key]
     suspend fun take(): ImageBitmap? {

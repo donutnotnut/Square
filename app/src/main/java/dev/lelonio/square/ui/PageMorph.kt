@@ -135,10 +135,10 @@ object PageMorph {
 
     /**
      * Whether the glass is to keep the picture it has while a page travels.
-     * Only on a mid-range phone: a flagship makes it on every frame, so that
-     * what it bends and takes its colour from moves with the page.
+     * Held on every device so the page scales as one smooth GPU pass instead
+     * of re-recording every glass shader on every frame of the zoom.
      */
-    fun holdsGlass(): Boolean = dev.lelonio.square.ui.perf.DeviceTier.midRange && moving()
+    fun holdsGlass(): Boolean = moving()
 
     /** The listener's switch: off, pages arrive as they did before. */
     var enabled = true
@@ -467,8 +467,7 @@ object PageMorph {
                         .fillMaxSize()
                         .graphicsLayer {
                             compositingStrategy = if (
-                                on() && mine() && dev.lelonio.square.ui.perf.FrameRate.cacheLayers &&
-                                    dev.lelonio.square.ui.perf.DeviceTier.midRange
+                                on() && mine() && dev.lelonio.square.ui.perf.FrameRate.cacheLayers
                             ) {
                                 CompositingStrategy.Offscreen
                             } else {

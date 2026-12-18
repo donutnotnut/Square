@@ -107,10 +107,10 @@ import kotlinx.coroutines.flow.collectLatest
  * over before it could be followed.
  */
 object PlayerMotion : FloatAnimationSpec {
-    private val open = FloatTweenSpec(OPEN_MS, 0, CubicBezierEasing(0.6f, 0f, 0.1f, 1f))
+    private val open = FloatTweenSpec(OPEN_MS, 0, CubicBezierEasing(0.22f, 0f, 0.08f, 1f))
     private val carryOn = FloatSpringSpec(Spring.DampingRatioNoBouncy, 300f, 0.0005f)
     private val shut = FloatSpringSpec(0.76f, 300f, 0.0005f)
-    private val shutFromOpen = FloatSpringSpec(0.76f, 150f, 0.0005f)
+    private val shutFromOpen = FloatSpringSpec(0.76f, 180f, 0.0005f)
 
     private fun pick(from: Float, to: Float, velocity: Float): FloatAnimationSpec = when {
         to < from -> if (velocity == 0f && from > 1f - FROM_REST) shutFromOpen else shut
@@ -142,7 +142,7 @@ object PlayerMotion : FloatAnimationSpec {
         .getDurationNanos(initialValue, targetValue, initialVelocity)
 }
 
-private const val OPEN_MS = 520
+private const val OPEN_MS = 420
 
 /** How far along the travel the pill's glass is last seen, and its fade. */
 private const val GLASS_UNTIL = 0.375f
@@ -281,7 +281,11 @@ internal fun MorphPane() {
     }
     val shape = remember(corner) { RoundedCornerShape(corner) }
     val locals = PlayerMorph.locals ?: return
-    if (dev.lelonio.square.ui.perf.DeviceTier.midRange && dev.lelonio.square.ui.perf.FrameRate.cachedMorphPane) {
+    val visible by remember {
+        derivedStateOf { PlayerMorph.progress() > 0.001f && PlayerMorph.ground() < 1f }
+    }
+    if (!visible) return
+    if (dev.lelonio.square.ui.perf.FrameRate.cachedMorphPane) {
         CachedMorphPane(config, behind, locals)
         return
     }
@@ -389,10 +393,15 @@ private fun CachedMorphPane(config: GlassEffectConfig, behind: Backdrop, locals:
                         cornerRadius = CornerRadius(radius),
                         style = androidx.compose.ui.graphics.drawscope.Stroke(rim),
                     )
-                }
-                .liquidGlass(config = config, applyEdgeEffects = false)
-                .then(PlayerMorph.light ?: Modifier),
-        )
+                },
+        ) {
+            Box(
+                Modifier
+                    .fillMaxSize()
+                    .liquidGlass(config = config, applyEdgeEffects = false)
+                    .then(PlayerMorph.light ?: Modifier),
+            )
+        }
     }
     }
 }

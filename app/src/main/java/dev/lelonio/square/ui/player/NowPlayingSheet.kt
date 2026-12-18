@@ -99,12 +99,18 @@ fun NowPlayingSheet(
     }
     // The same, asked while a frame is drawn: every pane on the player holds
     // its capture for the length of the travel; see LocalGlassHeldWhileMoving.
-    val travelling: () -> Boolean = remember(progress) {
-        { progress.value > 0.001f && progress.value < AT_REST }
+    val isTravellingState = remember(progress) {
+        derivedStateOf { progress.value > 0.001f && progress.value < AT_REST }
+    }
+    val travelling: () -> Boolean = remember(isTravellingState) {
+        { isTravellingState.value }
     }
     val pageFrozen = LocalGlassFrozen.current
-    val glassHeld: () -> Boolean = remember(pageFrozen, travelling) {
-        { travelling() || pageFrozen() }
+    // Only inherit the page's freeze while the player is still the pill; once
+    // the player covers the page, pageFrozen stays true for the page beneath
+    // and must never hold the open player's own controls.
+    val glassHeld: () -> Boolean = remember(pageFrozen, travelling, progress) {
+        { travelling() || (pageFrozen() && progress.value <= PILL_UNTIL) }
     }
 
     val host = LocalView.current
@@ -144,8 +150,7 @@ fun NowPlayingSheet(
         // the first frame of its opening held that frame for a fifth of a
         // second: the touch seemed not to have been heard. Shut, its layer is
         // at nothing and not drawn at all.
-        val keep = dev.lelonio.square.ui.perf.DeviceTier.midRange &&
-            dev.lelonio.square.ui.perf.FrameRate.keepPlayer
+        val keep = dev.lelonio.square.ui.perf.FrameRate.keepPlayer
         if (expandedVisible || keep) {
             Box(
                 Modifier
@@ -238,7 +243,6 @@ fun NowPlayingSheet(
                                 // it does not change while it travels, and only
                                 // its place and its strength do. See FrameRate.
                                 compositingStrategy = if (
-                                    dev.lelonio.square.ui.perf.DeviceTier.midRange &&
                                     dev.lelonio.square.ui.perf.FrameRate.cacheLayers &&
                                     progress.value < 0.999f
                                 ) {
@@ -257,6 +261,7 @@ fun NowPlayingSheet(
                         LocalGlassEnabled provides settled,
                         LocalPlayerSettled provides settled,
                         LocalGlassFrozen provides glassHeld,
+                        dev.lelonio.square.ui.glass.LocalGlassHeldWhileMoving provides travelling,
                     ) {
                         expandedContent()
                     }

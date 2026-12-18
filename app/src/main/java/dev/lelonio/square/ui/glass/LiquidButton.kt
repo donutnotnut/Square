@@ -220,7 +220,7 @@ fun LiquidButton(
                 if (grouped) {
                     Modifier
                         .onGloballyPositioned {
-                            member.coordinates = it
+                            member.updateCoordinates(it, group.surface)
                             member.cornerRadiusPx = shape.topStart.toPx(
                                 androidx.compose.ui.geometry.Size(it.size.width.toFloat(), it.size.height.toFloat()),
                                 density,

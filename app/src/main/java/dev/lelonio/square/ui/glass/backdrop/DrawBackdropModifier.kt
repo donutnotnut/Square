@@ -409,6 +409,8 @@ private class DrawBackdropNode(
     }
 
     private var layoutCoordinates: LayoutCoordinates? by mutableStateOf(null, neverEqualPolicy())
+    private var latestCoordinates: LayoutCoordinates? = null
+    private var recordedLayoutSize: IntSize = IntSize.Zero
 
     private var padding by mutableFloatStateOf(0f)
 
@@ -430,16 +432,23 @@ private class DrawBackdropNode(
     private fun isFullyStatic(rect: Rect): Boolean =
         (backdrop as? LayerBackdrop)?.isFullyStatic(rect) == true
 
-    /** Position of this surface within the backdrop source's coordinate space. */
-    private fun currentBackdropOffset(): Offset? {
+    private fun computeBackdropOffset(selfCoordinates: LayoutCoordinates): Offset? {
         val source = backdrop as? LayerBackdrop ?: return null
         val sourceCoordinates = source.layerCoordinates ?: return null
-        val selfCoordinates = layoutCoordinates ?: return null
+        if (!sourceCoordinates.isAttached || !selfCoordinates.isAttached) return null
         return try {
             sourceCoordinates.localPositionOf(selfCoordinates)
         } catch (_: Exception) {
             null
         }
+    }
+
+    /** Position of this surface within the backdrop source's coordinate space. */
+    private fun currentBackdropOffset(): Offset? {
+        // Observe layoutCoordinates so genuine position/size changes invalidate draw().
+        val observed = layoutCoordinates
+        val selfCoordinates = latestCoordinates ?: observed ?: return null
+        return computeBackdropOffset(selfCoordinates)
     }
 
     private val recordBackdropBlock: (DrawScope.() -> Unit) = {
@@ -459,7 +468,7 @@ private class DrawBackdropNode(
             with(backdrop) {
                 drawBackdrop(
                     density = effectScope,
-                    coordinates = layoutCoordinates,
+                    coordinates = latestCoordinates ?: layoutCoordinates,
                     layerBlock = layerBlock
                 )
             }
@@ -662,13 +671,15 @@ private class DrawBackdropNode(
             val now = System.nanoTime()
             val stills = dev.lelonio.square.ui.perf.FrameRate.stills > 0
             val pictures = dev.lelonio.square.ui.perf.FrameRate.pagePictures
+            val heldWhileMovingNow = heldWhileMoving()
             val heldLongEnough = !dev.lelonio.square.ui.perf.FrameRate.freezeAll && !stills && !pictures &&
+                !heldWhileMovingNow &&
                 (now - lastRecordedAt) / 1_000_000f >= (effectScope.holdRefreshMillis ?: HoldRefreshMillis)
             val frozenNow = frozen()
             val holding = frozenNow &&
                 hasRecording &&
                 !heldLongEnough &&
-                (!geometryChanged || heldWhileMoving())
+                (!geometryChanged || heldWhileMovingNow)
 
             // Coming out of a hold always takes a fresh capture, whether or not
             // anything else says to.
@@ -758,6 +769,7 @@ private class DrawBackdropNode(
                 recordedWhileFrozen = frozenNow
                 recordedBackdropOffset = offset
                 recordedBackdropSize = recordSize
+                recordedLayoutSize = (latestCoordinates ?: layoutCoordinates)?.size ?: IntSize.Zero
                 lastRecordedAt = now
             }
 
@@ -893,8 +905,20 @@ private class DrawBackdropNode(
     override fun onGloballyPositioned(coordinates: LayoutCoordinates) {
         if (coordinates.isAttached) {
             if (backdrop.isCoordinatesDependent) {
-                layoutCoordinates = coordinates
+                latestCoordinates = coordinates
+                val neverRecorded = recordedBackdropSize == IntSize.Zero
+                // Skip invalidating draw() (and its Offscreen RenderEffect layer)
+                // while holding a morph capture or when offset & size relative to
+                // the backdrop source did not change (e.g. whole-screen translation).
+                val holdSkip = !neverRecorded && wasHolding && heldWhileMoving()
+                val sameRelative = !neverRecorded &&
+                    coordinates.size == recordedLayoutSize &&
+                    computeBackdropOffset(coordinates)?.let { it == recordedBackdropOffset } == true
+                if (!holdSkip && !sameRelative) {
+                    layoutCoordinates = coordinates
+                }
             } else {
+                latestCoordinates = null
                 if (layoutCoordinates != null) {
                     layoutCoordinates = null
                 }
@@ -950,9 +974,11 @@ private class DrawBackdropNode(
 
         effectScope.reset()
         layoutCoordinates = null
+        latestCoordinates = null
         exportedBackdrop?.layerCoordinates = null
         recordedBackdropVersion = null
         recordedBackdropOffset = null
         recordedBackdropSize = IntSize.Zero
+        recordedLayoutSize = IntSize.Zero
     }
 }

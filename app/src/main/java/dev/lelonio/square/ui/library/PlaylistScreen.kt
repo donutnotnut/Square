@@ -520,8 +520,7 @@ fun PlaylistScreen(
             // Wait for PageMorph to land before animating pageColor (which is read
             // in composition), so a late tint arrival doesn't recompose the whole
             // screen 60 times mid-zoom.
-            // Only a mid-range phone holds the colour back; see HeroBackdrop.
-            if (dev.lelonio.square.ui.perf.DeviceTier.midRange && dev.lelonio.square.ui.PageMorph.moving()) {
+            if (dev.lelonio.square.ui.PageMorph.moving()) {
                 androidx.compose.runtime.snapshotFlow { dev.lelonio.square.ui.PageMorph.moving() }
                     .first { !it }
             }

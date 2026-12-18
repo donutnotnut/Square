@@ -1108,6 +1108,16 @@ fun SquareApp(
     // How far the player is open, 0 to 1. A value rather than a destination:
     // see NowPlayingSheet for why the player stopped being a route.
     val expand = remember { Animatable(if (preferences.playerWasOpen()) 1f else 0f) }
+    // Stays true all the way to 1f so pageBackdrop and the bottom bar never
+    // unfreeze and re-render right before barsVisible drops at 0.999f.
+    // NowPlayingSheet only inherits pageFrozen while progress <= PILL_UNTIL,
+    // so this never freezes the open player's own glass controls.
+    val playerCoveringState = remember(expand) {
+        derivedStateOf { expand.value > dev.lelonio.square.ui.player.PILL_UNTIL }
+    }
+    val playerCovering: () -> Boolean = remember(playerCoveringState) {
+        { playerCoveringState.value }
+    }
     // The player between shut and open is the heaviest thing on screen: on a
     // mid-range phone the screen is held at 60 Hz for it; see FrameRate.
     LaunchedEffect(expand) {
@@ -1562,8 +1572,11 @@ fun SquareApp(
         // on the route and on the open page, because the detail screen swaps its
         // contents without the route changing at all.
         val navFreeze = remember { dev.lelonio.square.ui.glass.NavTransitionFreeze() }
-        val pageMoving = remember(scrollActivity, navFreeze) {
-            { scrollActivity.scrolling || navFreeze.frozen() }
+        val pageMoving = remember(scrollActivity, navFreeze, playerCovering) {
+            { scrollActivity.scrolling || navFreeze.frozen() || playerCovering() || PageMorph.holdsGlass() }
+        }
+        val appMorphMoving: () -> Boolean = remember(playerCovering) {
+            { playerCovering() || PageMorph.holdsGlass() }
         }
 
         // Who is listening, for the headings of the main tabs; see TabHeader.
@@ -1591,6 +1604,7 @@ fun SquareApp(
             dev.lelonio.square.ui.components.LocalTabAccount provides tabAccount,
             dev.lelonio.square.ui.glass.LocalGlassEffectConfig provides glassConfig,
             dev.lelonio.square.ui.glass.LocalGlassFrozen provides pageMoving,
+            dev.lelonio.square.ui.glass.LocalGlassHeldWhileMoving provides appMorphMoving,
             dev.lelonio.square.ui.components.LocalGlassSheetHost provides sheetHost,
         ) {
             Box(Modifier.fillMaxSize()) {
@@ -1790,17 +1804,17 @@ fun SquareApp(
                 val barsVisible by remember {
                     derivedStateOf { expand.value < 0.999f }
                 }
+                val pageBackdropFrozen: () -> Boolean = remember(playerCovering) {
+                    { playerCovering() || PageMorph.holdsGlass() }
+                }
                 Box(
                     Modifier
                         .fillMaxSize()
                         // Kept as one picture while the player opens or shuts
-                        // over it, on a phone whose GPU cannot draw the page
-                        // afresh under the player on every frame: nothing on it
-                        // moves meanwhile, and a buffer of its own is drawn
-                        // again only when something in it does. See FrameRate.
+                        // over it: nothing on it moves meanwhile, and replaying
+                        // one buffer avoids redrawing the whole page every frame.
                         .graphicsLayer {
                             compositingStrategy = if (
-                                dev.lelonio.square.ui.perf.DeviceTier.midRange &&
                                 dev.lelonio.square.ui.perf.FrameRate.cacheLayers &&
                                 expand.value > 0.001f && expand.value < 0.999f
                             ) {
@@ -1810,8 +1824,15 @@ fun SquareApp(
                             }
                         }
                         .then(
-                            if (barsVisible) Modifier.layerBackdrop(pageBackdrop)
-                            else Modifier,
+                            if (barsVisible) {
+                                Modifier.layerBackdrop(
+                                    pageBackdrop,
+                                    frozen = pageBackdropFrozen,
+                                    replayFrozen = playerCovering,
+                                )
+                            } else {
+                                Modifier
+                            },
                         )
                         ,
                 ) {
@@ -2611,17 +2632,17 @@ fun SquareApp(
                     // each of its panes recorded the page again for every frame
                     // of that, to be seen at a fraction of its strength.
                     val barFrozen = dev.lelonio.square.ui.glass.LocalGlassFrozen.current
-                    val playerTravelling: () -> Boolean = remember(expand) {
-                        { expand.value > 0.001f && expand.value < 0.999f }
+                    val barHeld: () -> Boolean = remember(barFrozen, playerCovering) {
+                        // Held while the player covers it or a page morphs under it.
+                        { playerCovering() || PageMorph.holdsGlass() || barFrozen() }
                     }
-                    val barHeld: () -> Boolean = remember(barFrozen, playerTravelling) {
-                        // And while a page grows under it, for the same reason.
-                        { playerTravelling() || PageMorph.moving() || barFrozen() }
+                    val barHeldWhileMoving: () -> Boolean = remember(playerCovering) {
+                        { playerCovering() || PageMorph.holdsGlass() }
                     }
                     androidx.compose.runtime.CompositionLocalProvider(
                         dev.lelonio.square.ui.glass.LocalAppBackdrop provides pageBackdrop,
                         dev.lelonio.square.ui.glass.LocalGlassFrozen provides barHeld,
-                        dev.lelonio.square.ui.glass.LocalGlassHeldWhileMoving provides playerTravelling,
+                        dev.lelonio.square.ui.glass.LocalGlassHeldWhileMoving provides barHeldWhileMoving,
                     ) {
                     // One pane of glass, given to both the bar and the pill
                     // above it — which is how the reference does it: the tab bar
