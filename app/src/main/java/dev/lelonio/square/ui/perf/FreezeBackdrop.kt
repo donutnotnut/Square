@@ -32,6 +32,11 @@ import kotlinx.coroutines.flow.collectLatest
  */
 @Composable
 fun FreezeBackdrop(backdrop: LayerBackdrop, key: Any?, progress: () -> Float, name: String = "") {
+    // Full-screen GraphicsLayer.toImageBitmap() allocates 10MB+ ImageReader buffers
+    // and forces synchronous GPU->CPU readback stalls (550-1000ms spikes).
+    // Freezing playerBackdrop via LayerBackdrop's GPU-resident replayFrozen avoids
+    // readbacks completely while keeping glass captures stable during travel.
+    return
     val currentKey = rememberUpdatedState(key)
     val kept = remember(backdrop) { arrayOfNulls<Any?>(2) } // [picture, its key]
     suspend fun take(): ImageBitmap? {

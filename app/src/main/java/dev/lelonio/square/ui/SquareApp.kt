@@ -1056,8 +1056,9 @@ fun SquareApp(
     // under the title and the transport bent a colour that was not on screen,
     // and sat on the ambient without ever picking anything up from it.
     val playerBackdrop = rememberLayerBackdrop()
-    // A picture of it for the player's panes while the player travels.
-    dev.lelonio.square.ui.perf.FreezeBackdrop(playerBackdrop, key = ambientArt, progress = { dev.lelonio.square.ui.player.PlayerMorph.progress() }, name = "player")
+    LaunchedEffect(ambientArt) {
+        playerBackdrop.invalidateRecording()
+    }
 
     // Everything the modals cover: the screens, the bars *and* the player. The
     // sheets used to sample `pageBackdrop`, which stops at the navigation host,
@@ -1137,6 +1138,14 @@ fun SquareApp(
     }
     val playerCovering: () -> Boolean = remember(playerCoveringState) {
         { playerCoveringState.value }
+    }
+    val playerTravellingState = remember(expand) {
+        derivedStateOf {
+            expand.value > dev.lelonio.square.ui.player.PILL_UNTIL && expand.value < 0.985f
+        }
+    }
+    val playerTravelling: () -> Boolean = remember(playerTravellingState) {
+        { playerTravellingState.value }
     }
     // The player between shut and open is the heaviest thing on screen: on a
     // mid-range phone the screen is held at 60 Hz for it; see FrameRate.
@@ -3481,7 +3490,15 @@ fun SquareApp(
                               Box(Modifier.fillMaxSize().layerBackdrop(playerBackdrop).background(Color(0xFF402020)))
                               return@NowPlayingSheet
                           }
-                          Box(Modifier.fillMaxSize().layerBackdrop(playerBackdrop)) {
+                          Box(
+                              Modifier
+                                  .fillMaxSize()
+                                  .layerBackdrop(
+                                      playerBackdrop,
+                                      frozen = playerTravelling,
+                                      replayFrozen = playerTravelling,
+                                  ),
+                          ) {
                             // The player's own room, out of the record it is
                             // playing: see AmbientArtworkBackground. The tone
                             // is the catalogue's where it gave one and the

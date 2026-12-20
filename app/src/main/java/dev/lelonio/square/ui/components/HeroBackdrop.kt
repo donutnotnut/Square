@@ -190,8 +190,8 @@ fun HeroBackdrop(
         // three times as long to arrive as it needed to.
         val large = spotifyLargeUrl(artworkUrl)
         val sharper = large != artworkUrl && !dev.lelonio.square.playback.OfflineMode.active.value
-        val sharp = if (sharper) loadArt(context, large, COVER_PX) else null
-        val cover = (sharp ?: loadArt(context, artworkUrl, COVER_PX))?.let { onGpu(it) }
+        val sharp = if (sharper) loadArt(context, large, COVER_PX, hardware = true) else null
+        val cover = sharp ?: loadArt(context, artworkUrl, COVER_PX, hardware = true)
         val loaded = if (sharp != null) large else artworkUrl
         val coverAt = android.os.SystemClock.elapsedRealtime()
         val loadedArt = if (cover == null) {
@@ -566,14 +566,15 @@ private suspend fun loadArt(
     url: String,
     px: Int,
     blurred: Boolean = false,
+    hardware: Boolean = false,
 ): ImageBitmap? {
     val request = ImageRequest.Builder(context)
         // Offline, the file on the disk rather than the url.
         .data(artSource(url))
         .size(px)
-        // Read back pixel by pixel: by the blur, and by the extension when
-        // drawn stretched.
-        .allowHardware(false)
+        // Only the sharp cover can decode straight into a GPU hardware bitmap;
+        // blurred/extension copies read pixels on CPU.
+        .allowHardware(hardware && !blurred)
         .apply { if (blurred) transformations(HeroBlur) }
         .build()
     val result = runCatching { context.imageLoader.execute(request) }.getOrNull()
@@ -606,7 +607,7 @@ private suspend fun onGpu(cover: ImageBitmap): ImageBitmap {
  * the slot is a third taller than a square sleeve, so the middle of it is
  * enlarged by that much before it is seen.
  */
-private const val COVER_PX = 1600
+private const val COVER_PX = 1080
 
 
 /**

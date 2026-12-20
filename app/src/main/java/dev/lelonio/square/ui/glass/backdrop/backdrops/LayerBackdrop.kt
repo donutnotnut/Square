@@ -76,7 +76,15 @@ class LayerBackdrop internal constructor(
     /** Called by the recording node after a successful record. */
     internal fun contentRecorded() {
         contentVersion++
+        recordingValid = true
     }
+
+    /** Marks the cached recording stale so the next draw records once even while frozen. */
+    internal fun invalidateRecording() {
+        recordingValid = false
+    }
+
+    private var recordingValid: Boolean = false
 
     /**
      * Regions declared static THIS generation by [backdropStaticRegion] children,
@@ -103,10 +111,11 @@ class LayerBackdrop internal constructor(
         }
 
     /**
-     * True once the source has been recorded at least once. Freezing before that would
-     * leave sampling surfaces replaying an empty layer.
+     * True once the source has been recorded at least once since the last
+     * invalidation. Freezing before that would leave sampling surfaces replaying
+     * an empty or stale layer.
      */
-    internal val hasRecording: Boolean get() = contentVersion > 0
+    internal val hasRecording: Boolean get() = contentVersion > 0 && recordingValid
 
     private var inverseLayerScope: InverseLayerScope? = null
 

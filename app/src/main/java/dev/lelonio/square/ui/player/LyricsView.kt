@@ -964,7 +964,7 @@ private fun LyricLineItem(
     val targetScale = if (highlighted) 1.0f else 0.92f
     val targetBlur = if (highlighted) 0f else visualSettings.inactiveBlur
 
-    val animatedAlpha by animateFloatAsState(
+    val animatedAlphaState = animateFloatAsState(
         targetValue = targetAlpha,
         animationSpec = tween(durationMillis = 1000, easing = AppleSmooth),
         label = "lyricAlpha",
@@ -980,7 +980,7 @@ private fun LyricLineItem(
         staggeredVerticalOffset.animateTo(0f, tween(950, easing = AppleSmooth))
     }
 
-    val animatedScale by animateFloatAsState(
+    val animatedScaleState = animateFloatAsState(
         targetValue = targetScale,
         animationSpec = spring(
             dampingRatio = 0.85f,
@@ -998,12 +998,11 @@ private fun LyricLineItem(
         }
     }
 
-    val animatedBlur by animateFloatAsState(
+    val animatedBlurState = animateFloatAsState(
         targetValue = targetBlur,
         animationSpec = tween(durationMillis = 1000, easing = AppleSmooth),
         label = "lyricBlur",
     )
-    val effectiveBlur = animatedBlur + (aboveBlurBoost.value * 4f)
     val originX = if (isOpposite) 1f else 0f
 
     Box(
@@ -1019,22 +1018,18 @@ private fun LyricLineItem(
             ) { if (!unsynced && line.startTimeMs != null) onLineClick(line.effectiveStartMs) }
             .overflowBounds(16.dp)
             .graphicsLayer {
-                scaleX = animatedScale
-                scaleY = animatedScale
-                alpha = animatedAlpha
+                val sc = animatedScaleState.value
+                scaleX = sc
+                scaleY = sc
+                alpha = animatedAlphaState.value
                 translationY = staggeredVerticalOffset.value
                 transformOrigin = TransformOrigin(originX, 0.5f)
                 clip = false
                 compositingStrategy = CompositingStrategy.ModulateAlpha
 
                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-                    renderEffect = if (effectiveBlur > 0.4f) {
-                        RenderEffect
-                            .createBlurEffect(effectiveBlur, effectiveBlur, Shader.TileMode.DECAL)
-                            .asComposeRenderEffect()
-                    } else {
-                        null
-                    }
+                    val effectiveBlur = animatedBlurState.value + (aboveBlurBoost.value * 4f)
+                    renderEffect = cachedBlurRenderEffect(effectiveBlur)
                 }
             }
             .padding(start = 24.dp, end = 16.dp, top = 19.dp, bottom = 19.dp)
@@ -1204,19 +1199,19 @@ private fun BackgroundVocalLineItem(
     val targetScale = if (isActive || unsynced) 1.0f else 0.92f
     val targetBlur = if (isActive || unsynced) 0f else visualSettings.inactiveBlur
 
-    val animatedAlpha by animateFloatAsState(
+    val animatedAlphaState = animateFloatAsState(
         targetValue = targetAlpha,
         animationSpec = tween(durationMillis = 1000, easing = AppleSmooth),
         label = "bgLyricAlpha",
     )
 
-    val animatedScale by animateFloatAsState(
+    val animatedScaleState = animateFloatAsState(
         targetValue = targetScale,
         animationSpec = spring(dampingRatio = 0.85f, stiffness = 120f),
         label = "bgLyricScale",
     )
 
-    val animatedBlur by animateFloatAsState(
+    val animatedBlurState = animateFloatAsState(
         targetValue = targetBlur,
         animationSpec = tween(durationMillis = 1000, easing = AppleSmooth),
         label = "bgLyricBlur",
@@ -1226,21 +1221,16 @@ private fun BackgroundVocalLineItem(
         modifier = modifier
             .fillMaxWidth()
             .graphicsLayer {
-                scaleX = animatedScale
-                scaleY = animatedScale
-                alpha = animatedAlpha
+                val sc = animatedScaleState.value
+                scaleX = sc
+                scaleY = sc
+                alpha = animatedAlphaState.value
                 transformOrigin = TransformOrigin(if (isOpposite) 1f else 0f, 0.5f)
                 clip = false
                 compositingStrategy = CompositingStrategy.ModulateAlpha
 
                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-                    renderEffect = if (animatedBlur > 0.4f) {
-                        RenderEffect
-                            .createBlurEffect(animatedBlur, animatedBlur, Shader.TileMode.DECAL)
-                            .asComposeRenderEffect()
-                    } else {
-                        null
-                    }
+                    renderEffect = cachedBlurRenderEffect(animatedBlurState.value)
                 }
             }
             .padding(vertical = 2.dp),
@@ -1568,6 +1558,20 @@ fun KaraokeWordItem(
     }
 }
 
+private val blurEffectCache = android.util.LruCache<Int, androidx.compose.ui.graphics.RenderEffect>(48)
+
+private fun cachedBlurRenderEffect(radius: Float): androidx.compose.ui.graphics.RenderEffect? {
+    if (Build.VERSION.SDK_INT < Build.VERSION_CODES.S || radius <= 0.4f) return null
+    val key = (radius * 2f).roundToInt().coerceAtLeast(1)
+    blurEffectCache.get(key)?.let { return it }
+    val quantized = key / 2f
+    val created = RenderEffect
+        .createBlurEffect(quantized, quantized, Shader.TileMode.DECAL)
+        .asComposeRenderEffect()
+    blurEffectCache.put(key, created)
+    return created
+}
+
 @Composable
 private fun GradientGlyphText(
     text: String,
@@ -1577,6 +1581,12 @@ private fun GradientGlyphText(
 ) {
     val litAlpha = if (isBackground) 0.60f else LIT_ALPHA
     val unlitAlpha = if (isBackground) 0.30f else UNLIT_ALPHA
+    val sweepColors = remember(litAlpha, unlitAlpha) {
+        listOf(
+            Color.Black.copy(alpha = litAlpha),
+            Color.Black.copy(alpha = unlitAlpha),
+        )
+    }
 
     Text(
         text = text,
@@ -1584,18 +1594,33 @@ private fun GradientGlyphText(
         softWrap = false,
         style = style,
         modifier = Modifier
-            .graphicsLayer { compositingStrategy = CompositingStrategy.Offscreen }
+            .graphicsLayer {
+                val g = anim.gradient.floatValue
+                when {
+                    g <= GRADIENT_REST -> {
+                        alpha = unlitAlpha
+                        compositingStrategy = CompositingStrategy.Auto
+                    }
+                    g >= 1f -> {
+                        alpha = litAlpha
+                        compositingStrategy = CompositingStrategy.Auto
+                    }
+                    else -> {
+                        alpha = 1f
+                        // Offscreen FBO only for the 1-2 glyphs currently mid-sweep.
+                        compositingStrategy = CompositingStrategy.Offscreen
+                    }
+                }
+            }
             .drawWithContent {
                 drawContent()
+                val g = anim.gradient.floatValue
                 val w = size.width
-                if (w > 0f) {
-                    val start = anim.gradient.floatValue * w
+                if (w > 0f && g > GRADIENT_REST && g < 1f) {
+                    val start = g * w
                     drawRect(
                         brush = Brush.horizontalGradient(
-                            colors = listOf(
-                                Color.Black.copy(alpha = litAlpha),
-                                Color.Black.copy(alpha = unlitAlpha),
-                            ),
+                            colors = sweepColors,
                             startX = start,
                             endX = start + w * GRADIENT_SOFT_EDGE,
                         ),
@@ -1616,27 +1641,33 @@ private fun GlowGlyphText(
     blurPerGlow: Float,
 ) {
     val visualSettings = LocalLyricVisualSettings.current
+    if (visualSettings.glowIntensity <= 0f || visualSettings.glowRadius <= 0f) return
     val density = LocalDensity.current.density
-    val glowStep by remember(anim) {
-        derivedStateOf { (anim.glow.floatValue.coerceAtLeast(0f) * 20f).roundToInt() }
-    }
-    if (glowStep > 0 && visualSettings.glowIntensity > 0f && visualSettings.glowRadius > 0f) {
-        val g = glowStep / 20f
-        Text(
-            text = text,
-            color = Color.Transparent,
-            softWrap = false,
-            style = style.copy(
-                shadow = Shadow(
-                    color = Color.White.copy(
-                        alpha = (g * alphaPerGlow * visualSettings.glowIntensity).coerceIn(0f, 1f),
-                    ),
-                    offset = Offset.Zero,
-                    blurRadius = (blurBase + blurPerGlow * g) * density * visualSettings.glowRadius,
-                ),
+    // Fixed shadow blur radius composed once per glyph so glow fades purely via
+    // draw-phase graphicsLayer alpha without recomposing Text or thrashing Skia's glyph cache.
+    val glowStyle = remember(style, density, blurBase, blurPerGlow, visualSettings.glowRadius) {
+        style.copy(
+            shadow = Shadow(
+                color = Color.White,
+                offset = Offset.Zero,
+                blurRadius = (blurBase + blurPerGlow * 0.75f) * density * visualSettings.glowRadius,
             ),
         )
     }
+    Text(
+        text = text,
+        color = Color.Transparent,
+        softWrap = false,
+        style = glowStyle,
+        modifier = Modifier
+            .graphicsLayer {
+                val g = anim.glow.floatValue.coerceAtLeast(0f)
+                alpha = (g * alphaPerGlow * visualSettings.glowIntensity).coerceIn(0f, 1f)
+            }
+            .drawWithContent {
+                if (anim.glow.floatValue > 0.01f) drawContent()
+            },
+    )
 }
 
 private const val LEAD_BASE_FONT_SP = 38.4f
@@ -1708,14 +1739,18 @@ private fun KaraokePlainWord(
                 springs.yOffset.setGoal(WordYOffsetSpline.at(at), first)
                 springs.glow.setGoal(GlowSpline.at(at), first)
 
-                anim.scale.floatValue = springs.scale.step(dt)
-                anim.yOffset.floatValue = springs.yOffset.step(dt)
-                anim.glow.floatValue = springs.glow.step(dt)
-                anim.gradient.floatValue = when (phaseOf(now, word.startMs, word.endMs)) {
+                val nextScale = springs.scale.step(dt)
+                val nextY = springs.yOffset.step(dt)
+                val nextGlow = springs.glow.step(dt)
+                val nextGrad = when (phaseOf(now, word.startMs, word.endMs)) {
                     0 -> GRADIENT_REST
                     2 -> 1f
                     else -> GRADIENT_REST + 1.2f * pct
                 }
+                if (abs(anim.scale.floatValue - nextScale) > 1e-4f) anim.scale.floatValue = nextScale
+                if (abs(anim.yOffset.floatValue - nextY) > 1e-4f) anim.yOffset.floatValue = nextY
+                if (abs(anim.glow.floatValue - nextGlow) > 1e-4f) anim.glow.floatValue = nextGlow
+                if (abs(anim.gradient.floatValue - nextGrad) > 1e-4f) anim.gradient.floatValue = nextGrad
             }
         }
     }
@@ -1818,8 +1853,10 @@ private fun KaraokeLetterGroup(
                 }
                 wordSprings.scale.setGoal(WordScaleSpline.at(wordAt), first)
                 wordSprings.yOffset.setGoal(WordYOffsetSpline.at(wordAt), first)
-                wordAnim.scale.floatValue = wordSprings.scale.step(dt)
-                wordAnim.yOffset.floatValue = wordSprings.yOffset.step(dt)
+                val nextWordScale = wordSprings.scale.step(dt)
+                val nextWordY = wordSprings.yOffset.step(dt)
+                if (abs(wordAnim.scale.floatValue - nextWordScale) > 1e-4f) wordAnim.scale.floatValue = nextWordScale
+                if (abs(wordAnim.yOffset.floatValue - nextWordY) > 1e-4f) wordAnim.yOffset.floatValue = nextWordY
 
                 var activeIdx = -1
                 var activePct = 0f
@@ -1886,10 +1923,13 @@ private fun KaraokeLetterGroup(
                     springs.glow.setGoal(tGlow, first)
 
                     val anim = letterAnims[k]
-                    anim.scale.floatValue = springs.scale.step(dt)
-                    anim.yOffset.floatValue = springs.yOffset.step(dt)
-                    anim.glow.floatValue = springs.glow.step(dt)
-                    anim.gradient.floatValue = tGrad
+                    val nextScale = springs.scale.step(dt)
+                    val nextY = springs.yOffset.step(dt)
+                    val nextGlow = springs.glow.step(dt)
+                    if (abs(anim.scale.floatValue - nextScale) > 1e-4f) anim.scale.floatValue = nextScale
+                    if (abs(anim.yOffset.floatValue - nextY) > 1e-4f) anim.yOffset.floatValue = nextY
+                    if (abs(anim.glow.floatValue - nextGlow) > 1e-4f) anim.glow.floatValue = nextGlow
+                    if (abs(anim.gradient.floatValue - tGrad) > 1e-4f) anim.gradient.floatValue = tGrad
                 }
             }
         }

@@ -103,8 +103,12 @@ fun Artwork(
             val densityVal = density
             val source = remember(url, decodeSize) {
                 val base = artSource(url)
-                if (base is String && decodeSize > 0.dp) {
-                    val targetPx = with(densityVal) { decodeSize.toPx() }.roundToInt()
+                if (base is String) {
+                    val targetPx = if (decodeSize > 0.dp) {
+                        with(densityVal) { decodeSize.toPx() }.roundToInt()
+                    } else {
+                        640
+                    }
                     spotifyResizedUrl(base, targetPx)
                 } else base
             }
@@ -119,10 +123,12 @@ fun Artwork(
                     .diskCachePolicy(coil.request.CachePolicy.ENABLED)
                     .memoryCachePolicy(coil.request.CachePolicy.ENABLED)
                     .apply {
-                        if (decodeSize > 0.dp) {
-                            val px = with(density) { decodeSize.toPx() }.roundToInt()
-                            size(px, px)
+                        val px = if (decodeSize > 0.dp) {
+                            with(density) { decodeSize.toPx() }.roundToInt()
+                        } else {
+                            640
                         }
+                        size(px, px)
                     }
                     .crossfade(false)
                     .build()

@@ -10,7 +10,9 @@
 package dev.lelonio.square.ui.glass.backdrop.shadow
 
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.BlendMode
+import androidx.compose.ui.graphics.Outline
 import androidx.compose.ui.graphics.Paint
 import androidx.compose.ui.graphics.drawOutline
 import androidx.compose.ui.graphics.drawscope.ContentDrawScope
@@ -78,6 +80,10 @@ internal class ShadowNode(
     private var shadowLayer: GraphicsLayer? = null
 
     private val paint = Paint()
+    private var prevShadow: Shadow? = null
+    private var prevSize: Size = Size.Unspecified
+    private var prevDensity: Float = Float.NaN
+    private var prevOutline: Outline? = null
 
     override fun ContentDrawScope.draw() {
         val shadow = shadow() ?: return drawContent()
@@ -89,26 +95,37 @@ internal class ShadowNode(
             val layoutDirection = layoutDirection
 
             val radius = shadow.radius.toPx()
-            val offsetX = shadow.offset.x.toPx()
-            val offsetY = shadow.offset.y.toPx()
-            val shadowSize = IntSize(
-                ceil(size.width + radius * 4f + offsetX).toInt(),
-                ceil(size.height + radius * 4f + offsetY).toInt()
-            )
             val outline = shapeProvider.shape.createOutline(size, layoutDirection, density)
+            val needsRecord = prevSize != size ||
+                prevDensity != density.density ||
+                prevShadow != shadow ||
+                prevOutline != outline
 
-            configurePaint(shadow)
+            if (needsRecord) {
+                val offsetX = shadow.offset.x.toPx()
+                val offsetY = shadow.offset.y.toPx()
+                val shadowSize = IntSize(
+                    ceil(size.width + radius * 4f + offsetX).toInt().coerceAtLeast(1),
+                    ceil(size.height + radius * 4f + offsetY).toInt().coerceAtLeast(1)
+                )
 
-            shadowLayer.alpha = shadow.alpha
-            shadowLayer.blendMode = shadow.blendMode
-            shadowLayer.record(shadowSize) {
-                translate(radius * 2f + offsetX, radius * 2f + offsetY) {
-                    val canvas = drawContext.canvas
-                    canvas.drawOutline(outline, paint)
-                    canvas.translate(-offsetX, -offsetY)
-                    canvas.drawOutline(outline, ShadowMaskPaint)
-                    canvas.translate(offsetX, offsetY)
+                configurePaint(shadow)
+
+                shadowLayer.alpha = shadow.alpha
+                shadowLayer.blendMode = shadow.blendMode
+                shadowLayer.record(shadowSize) {
+                    translate(radius * 2f + offsetX, radius * 2f + offsetY) {
+                        val canvas = drawContext.canvas
+                        canvas.drawOutline(outline, paint)
+                        canvas.translate(-offsetX, -offsetY)
+                        canvas.drawOutline(outline, ShadowMaskPaint)
+                        canvas.translate(offsetX, offsetY)
+                    }
                 }
+                prevSize = size
+                prevDensity = density.density
+                prevShadow = shadow
+                prevOutline = outline
             }
 
             translate(-radius * 2f, -radius * 2f) {
@@ -133,6 +150,10 @@ internal class ShadowNode(
             graphicsContext.releaseGraphicsLayer(layer)
             shadowLayer = null
         }
+        prevShadow = null
+        prevSize = Size.Unspecified
+        prevDensity = Float.NaN
+        prevOutline = null
     }
 
     private fun DrawScope.configurePaint(shadow: Shadow) {

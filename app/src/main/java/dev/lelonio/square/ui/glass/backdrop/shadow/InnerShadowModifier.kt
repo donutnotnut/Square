@@ -10,6 +10,7 @@
 package dev.lelonio.square.ui.glass.backdrop.shadow
 
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.BlendMode
 import androidx.compose.ui.graphics.BlurEffect
 import androidx.compose.ui.graphics.Outline
@@ -83,6 +84,10 @@ internal class InnerShadowNode(
     private var clipPath: Path? = null
 
     private var prevRadius = Float.NaN
+    private var prevShadow: InnerShadow? = null
+    private var prevSize: Size = Size.Unspecified
+    private var prevDensity: Float = Float.NaN
+    private var prevOutline: Outline? = null
 
     override fun ContentDrawScope.draw() {
         drawContent()
@@ -97,10 +102,6 @@ internal class InnerShadowNode(
             val density: Density = this
             val layoutDirection = layoutDirection
 
-            val radius = shadow.radius.toPx()
-            val offsetX = shadow.offset.x.toPx()
-            val offsetY = shadow.offset.y.toPx()
-
             val outline = shapeProvider.shape.createOutline(size, layoutDirection, density)
             val clipPath =
                 if (outline is Outline.Rounded) {
@@ -109,28 +110,43 @@ internal class InnerShadowNode(
                     null
                 }
 
-            configurePaint(shadow)
+            val needsRecord = prevSize != size ||
+                prevDensity != density.density ||
+                prevShadow != shadow ||
+                prevOutline != outline
 
-            shadowLayer.alpha = shadow.alpha
-            shadowLayer.blendMode = shadow.blendMode
-            if (prevRadius != radius) {
-                shadowLayer.renderEffect =
-                    if (radius > 0f) {
-                        BlurEffect(radius, radius, TileMode.Decal)
-                    } else {
-                        null
-                    }
-                prevRadius = radius
-            }
-            shadowLayer.record {
-                val canvas = drawContext.canvas
-                canvas.save()
-                canvas.clipOutline(outline, clipPath)
-                canvas.drawOutline(outline, paint)
-                canvas.translate(offsetX, offsetY)
-                canvas.drawOutline(outline, ShadowMaskPaint)
-                canvas.translate(-offsetX, -offsetY)
-                canvas.restore()
+            if (needsRecord) {
+                val radius = shadow.radius.toPx()
+                val offsetX = shadow.offset.x.toPx()
+                val offsetY = shadow.offset.y.toPx()
+
+                configurePaint(shadow)
+
+                shadowLayer.alpha = shadow.alpha
+                shadowLayer.blendMode = shadow.blendMode
+                if (prevRadius != radius) {
+                    shadowLayer.renderEffect =
+                        if (radius > 0f) {
+                            BlurEffect(radius, radius, TileMode.Decal)
+                        } else {
+                            null
+                        }
+                    prevRadius = radius
+                }
+                shadowLayer.record {
+                    val canvas = drawContext.canvas
+                    canvas.save()
+                    canvas.clipOutline(outline, clipPath)
+                    canvas.drawOutline(outline, paint)
+                    canvas.translate(offsetX, offsetY)
+                    canvas.drawOutline(outline, ShadowMaskPaint)
+                    canvas.translate(-offsetX, -offsetY)
+                    canvas.restore()
+                }
+                prevSize = size
+                prevDensity = density.density
+                prevShadow = shadow
+                prevOutline = outline
             }
 
             val canvas = drawContext.canvas
@@ -155,6 +171,11 @@ internal class InnerShadowNode(
             graphicsContext.releaseGraphicsLayer(layer)
             shadowLayer = null
         }
+        prevRadius = Float.NaN
+        prevShadow = null
+        prevSize = Size.Unspecified
+        prevDensity = Float.NaN
+        prevOutline = null
     }
 
     private fun DrawScope.configurePaint(shadow: InnerShadow) {

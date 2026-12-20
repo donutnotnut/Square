@@ -10,6 +10,7 @@
 package dev.lelonio.square.ui.glass.backdrop.highlight
 
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Outline
 import androidx.compose.ui.graphics.Paint
 import androidx.compose.ui.graphics.PaintingStyle
@@ -91,7 +92,10 @@ internal class HighlightNode(
 
     private val runtimeShaderCache = RuntimeShaderCacheImpl()
 
-    private var prevStyle: HighlightStyle? = null
+    private var prevHighlight: Highlight? = null
+    private var prevSize: Size = Size.Unspecified
+    private var prevDensity: Float = Float.NaN
+    private var prevOutline: Outline? = null
 
     override fun ContentDrawScope.draw() {
         val highlight = highlight()
@@ -107,32 +111,42 @@ internal class HighlightNode(
             val density: Density = this
             val layoutDirection = layoutDirection
 
-            val safeSize =
-                IntSize(
-                    ceil(size.width).toInt() + 2,
-                    ceil(size.height).toInt() + 2
-                )
-
             val outline = shapeProvider.shape.createOutline(size, layoutDirection, density)
-            val clipPath =
-                if (outline is Outline.Rounded) {
-                    clipPath ?: Path().also { clipPath = it }
-                } else {
-                    null
-                }
+            val needsRecord = prevSize != size ||
+                prevDensity != density.density ||
+                prevHighlight != highlight ||
+                prevOutline != outline
 
-            configurePaint(highlight)
+            if (needsRecord) {
+                val safeSize =
+                    IntSize(
+                        ceil(size.width).toInt() + 2,
+                        ceil(size.height).toInt() + 2
+                    )
+                val clipPath =
+                    if (outline is Outline.Rounded) {
+                        clipPath ?: Path().also { clipPath = it }
+                    } else {
+                        null
+                    }
 
-            highlightLayer.alpha = highlight.alpha
-            highlightLayer.blendMode = highlight.style.blendMode
-            highlightLayer.record(safeSize) {
-                translate(1f, 1f) {
-                    val canvas = drawContext.canvas
-                    canvas.save()
-                    canvas.clipOutline(outline, clipPath)
-                    canvas.drawOutline(outline, paint)
-                    canvas.restore()
+                configurePaint(highlight)
+
+                highlightLayer.alpha = highlight.alpha
+                highlightLayer.blendMode = highlight.style.blendMode
+                highlightLayer.record(safeSize) {
+                    translate(1f, 1f) {
+                        val canvas = drawContext.canvas
+                        canvas.save()
+                        canvas.clipOutline(outline, clipPath)
+                        canvas.drawOutline(outline, paint)
+                        canvas.restore()
+                    }
                 }
+                prevSize = size
+                prevDensity = density.density
+                prevHighlight = highlight
+                prevOutline = outline
             }
 
             translate(-1f, -1f) {
@@ -154,7 +168,10 @@ internal class HighlightNode(
         }
         clipPath = null
         runtimeShaderCache.clear()
-        prevStyle = null
+        prevHighlight = null
+        prevSize = Size.Unspecified
+        prevDensity = Float.NaN
+        prevOutline = null
     }
 
     private fun DrawScope.configurePaint(highlight: Highlight) {

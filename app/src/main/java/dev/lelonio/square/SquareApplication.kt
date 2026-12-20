@@ -324,7 +324,7 @@ class SquareApplication : Application(), ImageLoaderFactory {
     override fun newImageLoader(): ImageLoader {
         val am = getSystemService(android.app.ActivityManager::class.java)
         val isLowRam = am?.isLowRamDevice ?: false
-        val memoryCachePercent = if (isLowRam) 0.12 else 0.20
+        val memoryCachePercent = if (isLowRam) 0.10 else 0.12
 
         return ImageLoader.Builder(this)
             .okHttpClient { sharedHttpClient }

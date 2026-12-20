@@ -843,9 +843,22 @@ fun PlaylistScreen(
         label = "barDim",
     )
     val buttonShade: () -> Float = remember(barDim) { { barDim.value * BAR_BUTTON_SHADE } }
+    val barBlurEffect = remember(density) {
+        val radius = with(density) { BAR_BLUR.toPx() } / BAR_BLUR_SCALE
+        androidx.compose.ui.graphics.BlurEffect(
+            radius,
+            radius,
+            androidx.compose.ui.graphics.TileMode.Clamp,
+        )
+    }
+    val barDimBrush = remember {
+        androidx.compose.ui.graphics.Brush.verticalGradient(
+            listOf(Color.Black.copy(alpha = BAR_DIM_TOP), Color.Black.copy(alpha = BAR_DIM_FOOT)),
+        )
+    }
     val barBackground = Modifier.drawBehind {
         drawRect(barGround.value)
-        if (barBlur) {
+        if (barBlur && (barShown.value || barDim.value > 0.001f)) {
             val small = androidx.compose.ui.unit.IntSize(
                 (size.width / BAR_BLUR_SCALE).toInt().coerceAtLeast(1),
                 (size.height / BAR_BLUR_SCALE).toInt().coerceAtLeast(1),
@@ -881,25 +894,18 @@ fun PlaylistScreen(
                 }
                 drawContext.density = before
             }
-            val radius = BAR_BLUR.toPx() / BAR_BLUR_SCALE
             // Only what passes under is dimmed. The page itself keeps its
             // colour, so the bar is as dark as what is in it, as on iOS.
             barBlurLayer.alpha = BAR_CONTENT
-            barBlurLayer.renderEffect = androidx.compose.ui.graphics.BlurEffect(
-                radius,
-                radius,
-                androidx.compose.ui.graphics.TileMode.Clamp,
-            )
+            if (barBlurLayer.renderEffect !== barBlurEffect) {
+                barBlurLayer.renderEffect = barBlurEffect
+            }
             // A layer does not keep to its own size: unclipped, the rows ran
             // on blurred past the line.
             clipRect { scale(BAR_BLUR_SCALE, pivot = Offset.Zero) { drawLayer(barBlurLayer) } }
         }
         // And a shade over the whole, a little more under the status bar.
-        drawRect(
-            brush = androidx.compose.ui.graphics.Brush.verticalGradient(
-                listOf(Color.Black.copy(alpha = BAR_DIM_TOP), Color.Black.copy(alpha = BAR_DIM_FOOT)),
-            ),
-        )
+        drawRect(brush = barDimBrush)
         // One pixel of the screen, whatever its density.
         drawRect(
             BarLine,

@@ -103,7 +103,10 @@ fun ClassicLyricsView(
                 )
             },
     ) {
-        itemsIndexed(lyrics.lines) { index, line ->
+        itemsIndexed(
+            items = lyrics.lines,
+            key = { index, line -> "${index}_${line.startTimeMs}_${line.text.hashCode()}" },
+        ) { index, line ->
             val sung = !lyrics.synced || index == activeLine
             val ink by animateColorAsState(
                 targetValue = if (sung) GlassInk else GlassInk.copy(alpha = 0.38f),
