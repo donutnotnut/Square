@@ -253,6 +253,14 @@ fun LiquidBottomTabs(
         // and recorded, so the slot can show the glass under it at rest
         // without a second copy of the icons; see ownSurface.
         if (ownSurface != null) {
+            val shellLayerBlock: GraphicsLayerScope.() -> Unit = remember(dampedDragAnimation) {
+                {
+                    val progress = dampedDragAnimation.pressProgress
+                    val scale = lerp(1f, 1f + 16f.dp.toPx() / size.width, progress)
+                    scaleX = scale
+                    scaleY = scale
+                }
+            }
             Box(
                 Modifier
                     .graphicsLayer {
@@ -266,12 +274,7 @@ fun LiquidBottomTabs(
                         // panel switcher is not a different material from the bar.
                         blurRadiusDp = LocalGlassEffectConfig.current.blurRadius,
                         ownBackdrop = backdrop,
-                        layerBlock = {
-                            val progress = dampedDragAnimation.pressProgress
-                            val scale = lerp(1f, 1f + 16f.dp.toPx() / size.width, progress)
-                            scaleX = scale
-                            scaleY = scale
-                        },
+                        layerBlock = shellLayerBlock,
                     )
                     .height(height)
                     .fillMaxWidth(),
@@ -368,44 +371,122 @@ fun LiquidBottomTabs(
             }
         }
         val dispersion = LocalGlassEffectConfig.current.chromaticAberration
-        val slotLens: BackdropEffectScope.() -> Unit = {
-            val progress = dampedDragAnimation.pressProgress
-            lens(
-                10f.dp.toPx() * progress,
-                14f.dp.toPx() * progress,
-                // LOCAL CHANGE: follows the colour-splitting switch (#133).
-                chromaticAberration = dispersion
-            )
+        val capsuleShape: () -> androidx.compose.ui.graphics.Shape = remember {
+            val capsule = ContinuousCapsule()
+            return@remember { capsule }
+        }
+        val slotLens: BackdropEffectScope.() -> Unit = remember(dampedDragAnimation, dispersion) {
+            {
+                val progress = dampedDragAnimation.pressProgress
+                if (progress > 0.001f) {
+                    lens(
+                        10f.dp.toPx() * progress,
+                        14f.dp.toPx() * progress,
+                        // LOCAL CHANGE: follows the colour-splitting switch (#133).
+                        chromaticAberration = dispersion
+                    )
+                }
+            }
         }
 
         val pressedBackdrop = remember(backdrop, surfaceBackdrop, dampedDragAnimation) {
-            object : Backdrop {
-                private val surfacePaint = androidx.compose.ui.graphics.Paint()
+            object : dev.lelonio.square.ui.glass.backdrop.VersionedBackdrop {
                 override val isCoordinatesDependent = true
+
+                override fun currentVersion(): Int? {
+                    val pressed = dampedDragAnimation.pressProgress > 0.001f
+                    if (surfaceBackdrop != null && !pressed) {
+                        return (surfaceBackdrop as? dev.lelonio.square.ui.glass.backdrop.VersionedBackdrop)?.currentVersion()
+                    }
+                    val v1 = (backdrop as? dev.lelonio.square.ui.glass.backdrop.VersionedBackdrop)?.currentVersion() ?: return null
+                    if (surfaceBackdrop == null) return v1
+                    val v2 = (surfaceBackdrop as? dev.lelonio.square.ui.glass.backdrop.VersionedBackdrop)?.currentVersion() ?: return null
+                    return 31 * v1 + v2
+                }
+
+                override fun relativeOffset(selfCoordinates: androidx.compose.ui.layout.LayoutCoordinates): androidx.compose.ui.geometry.Offset? {
+                    val primary = (surfaceBackdrop ?: backdrop) as? dev.lelonio.square.ui.glass.backdrop.VersionedBackdrop
+                    return primary?.relativeOffset(selfCoordinates)
+                }
+
                 override fun androidx.compose.ui.graphics.drawscope.DrawScope.drawBackdrop(
                     density: androidx.compose.ui.unit.Density,
                     coordinates: androidx.compose.ui.layout.LayoutCoordinates?,
                     layerBlock: (GraphicsLayerScope.() -> Unit)?,
                 ) {
-                    // Fade the actual shell in and out continuously. Selecting
-                    // it until progress reaches exactly zero stacked two films
-                    // on release, then removed one abruptly: a white flash.
-                    with(backdrop) { drawBackdrop(density, coordinates, layerBlock) }
-                    // The bar's glass, whole: at rest the slot is the bar
-                    // with upstream's tint on it, and pressed the lens bends
-                    // the bar as upstream's does.
-                    val progress = if (surfaceBackdrop != null) 1f else 0f
-                    if (surfaceBackdrop != null && progress > 0f) {
-                        surfacePaint.alpha = progress
-                        val canvas = drawContext.canvas
-                        canvas.saveLayer(androidx.compose.ui.geometry.Rect(0f, 0f, size.width, size.height), surfacePaint)
-                        try {
-                            with(surfaceBackdrop) { drawBackdrop(density, coordinates, layerBlock) }
-                        } finally {
-                            canvas.restore()
-                        }
+                    // At rest over the bar's own glass surface, surfaceBackdrop covers
+                    // the entire slot at full opacity — skip re-drawing the full app
+                    // backdrop underneath and skip the redundant alpha=1 saveLayer.
+                    val pressed = dampedDragAnimation.pressProgress > 0.001f
+                    if (surfaceBackdrop == null || pressed) {
+                        with(backdrop) { drawBackdrop(density, coordinates, layerBlock) }
+                    }
+                    if (surfaceBackdrop != null) {
+                        with(surfaceBackdrop) { drawBackdrop(density, coordinates, layerBlock) }
                     }
                 }
+            }
+        }
+
+        val slotEffects: BackdropEffectScope.() -> Unit = remember(surfaceBackdrop, dampedDragAnimation, slotLens) {
+            {
+                if (surfaceBackdrop == null) {
+                    vibrancy()
+                    blur(8f.dp.toPx() * (1f - dampedDragAnimation.pressProgress.coerceIn(0f, 1f)))
+                }
+                if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.TIRAMISU) {
+                    liquidGlassIndicator(dampedDragAnimation.pressProgress)
+                } else {
+                    slotLens()
+                }
+            }
+        }
+        val slotHighlight: (() -> Highlight?)? = remember(dampedDragAnimation) {
+            if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.TIRAMISU) {
+                null
+            } else {
+                { Highlight.Default.copy(alpha = dampedDragAnimation.pressProgress) }
+            }
+        }
+        val slotShadow: () -> Shadow? = remember(dampedDragAnimation) {
+            {
+                val progress = dampedDragAnimation.pressProgress
+                if (progress > 0.001f) Shadow(alpha = progress) else null
+            }
+        }
+        val slotInnerShadow: (() -> InnerShadow?)? = remember(dampedDragAnimation) {
+            if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.TIRAMISU) {
+                null
+            } else {
+                {
+                    val progress = dampedDragAnimation.pressProgress
+                    if (progress > 0.001f) InnerShadow(radius = 8f.dp * progress, alpha = progress) else null
+                }
+            }
+        }
+        val slotSurface: androidx.compose.ui.graphics.drawscope.DrawScope.() -> Unit = remember(
+            dampedDragAnimation,
+            surfaceBackdrop,
+            containerColor,
+            indicatorColor,
+            isLightTheme,
+        ) {
+            {
+                val progress = dampedDragAnimation.pressProgress
+                val resting = if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.TIRAMISU) {
+                    dev.lelonio.square.ui.glass.morph.indicatorRestingAlpha(progress)
+                } else {
+                    1f - progress
+                }
+                if (surfaceBackdrop == null && resting > 0f) drawRect(containerColor, alpha = resting)
+                if (resting > 0f) {
+                    drawRect(
+                        indicatorColor ?: if (isLightTheme) Color.Black.copy(0.1f)
+                        else Color.White.copy(0.1f),
+                        alpha = resting
+                    )
+                }
+                if (progress > 0f) drawRect(Color.Black.copy(alpha = 0.03f * progress))
             }
         }
 
@@ -420,63 +501,12 @@ fun LiquidBottomTabs(
                 .then(slotGrowth)
                 .drawBackdrop(
                     backdrop = pressedBackdrop,
-                    shape = { ContinuousCapsule() },
-                    effects = {
-                        // At rest the slot is frosted like the bar under it:
-                        // upstream's resting pill sits on the bar's glass and
-                        // lets it show through, where this slot draws the
-                        // page itself, and drawn clear it let the page
-                        // straight through the bar. The frost lifts as it is
-                        // pressed, down to upstream's clear lens.
-                        // Over the bar's own glass there is nothing to add at
-                        // rest: upstream's innerBlur is 0.
-                        if (surfaceBackdrop == null) {
-                            vibrancy()
-                            blur(8f.dp.toPx() * (1f - dampedDragAnimation.pressProgress.coerceIn(0f, 1f)))
-                        }
-                        if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.TIRAMISU) {
-                            // LOCAL CHANGE: liquid_glass_widgets' indicator
-                            // glass, coming in with the press.
-                            liquidGlassIndicator(dampedDragAnimation.pressProgress)
-                        } else {
-                            slotLens()
-                        }
-                    },
-                    highlight = {
-                        val progress = dampedDragAnimation.pressProgress
-                        if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.TIRAMISU) return@drawBackdrop null
-                        Highlight.Default.copy(alpha = progress)
-                    },
-                    shadow = {
-                        val progress = dampedDragAnimation.pressProgress
-                        Shadow(alpha = progress)
-                    },
-                    innerShadow = {
-                        val progress = dampedDragAnimation.pressProgress
-                        if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.TIRAMISU) return@drawBackdrop null
-                        InnerShadow(
-                            radius = 8f.dp * progress,
-                            alpha = progress
-                        )
-                    },
-                    onDrawSurface = {
-                        val progress = dampedDragAnimation.pressProgress
-                        // Upstream's resting pill fades over the first 0.15
-                        // of the press, as its glass comes in.
-                        val resting = if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.TIRAMISU) {
-                            dev.lelonio.square.ui.glass.morph.indicatorRestingAlpha(progress)
-                        } else {
-                            1f - progress
-                        }
-                        // Upstream's resting pill is the tint alone.
-                        if (surfaceBackdrop == null) drawRect(containerColor, alpha = resting)
-                        drawRect(
-                            indicatorColor ?: if (isLightTheme) Color.Black.copy(0.1f)
-                            else Color.White.copy(0.1f),
-                            alpha = resting
-                        )
-                        drawRect(Color.Black.copy(alpha = 0.03f * progress))
-                    }
+                    shape = capsuleShape,
+                    effects = slotEffects,
+                    highlight = slotHighlight,
+                    shadow = slotShadow,
+                    innerShadow = slotInnerShadow,
+                    onDrawSurface = slotSurface,
                 )
         )
 
@@ -493,7 +523,7 @@ fun LiquidBottomTabs(
                 .then(slotGrowth)
                 .drawBackdrop(
                     backdrop = tabsBackdrop,
-                    shape = { ContinuousCapsule() },
+                    shape = capsuleShape,
                     effects = slotLens,
                     highlight = null,
                     shadow = null,

@@ -7,12 +7,13 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.staticCompositionLocalOf
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.GraphicsLayerScope
 import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.layout.LayoutCoordinates
 import androidx.compose.ui.unit.Density
-import dev.lelonio.square.ui.glass.backdrop.Backdrop
+import dev.lelonio.square.ui.glass.backdrop.VersionedBackdrop
 
 /**
  * Clear glass: the player's controls without the blur and the bending, which
@@ -91,8 +92,12 @@ fun keepsOwnGlass(): Boolean =
  * What clear glass looks at: nothing, so nothing of the screen is recorded for
  * it. The one all but invisible dot keeps the layer from being left out.
  */
-internal object ClearBackdrop : Backdrop {
+internal object ClearBackdrop : VersionedBackdrop {
     override val isCoordinatesDependent: Boolean = false
+
+    override fun currentVersion(): Int = 0
+
+    override fun relativeOffset(selfCoordinates: LayoutCoordinates): Offset = Offset.Zero
 
     override fun DrawScope.drawBackdrop(
         density: Density,

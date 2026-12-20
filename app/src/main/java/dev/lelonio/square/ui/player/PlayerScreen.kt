@@ -837,6 +837,12 @@ fun PlayerScreen(
                 DjVoice(Modifier.fillMaxSize().graphicsLayer { alpha = djShown })
             }
         }
+        val canvasBlurCache = remember {
+            object {
+                var key: Int = -1
+                var effect: androidx.compose.ui.graphics.RenderEffect? = null
+            }
+        }
         Box(
             Modifier
                 .fillMaxSize()
@@ -846,11 +852,21 @@ fun PlayerScreen(
                     // back into the pill is a cover and not a smear.
                     val radius = canvasBlur.toPx() * PlayerMorph.lastStretch()
                     if (radius > 0f) {
-                        renderEffect = androidx.compose.ui.graphics.BlurEffect(
-                            radius,
-                            radius,
-                            androidx.compose.ui.graphics.TileMode.Clamp,
-                        )
+                        val key = (radius * 2f).toInt().coerceAtLeast(1)
+                        val effect = if (key == canvasBlurCache.key && canvasBlurCache.effect != null) {
+                            canvasBlurCache.effect
+                        } else {
+                            val q = key / 2f
+                            androidx.compose.ui.graphics.BlurEffect(
+                                q,
+                                q,
+                                androidx.compose.ui.graphics.TileMode.Clamp,
+                            ).also {
+                                canvasBlurCache.key = key
+                                canvasBlurCache.effect = it
+                            }
+                        }
+                        renderEffect = effect
                         clip = true
                     } else {
                         renderEffect = null

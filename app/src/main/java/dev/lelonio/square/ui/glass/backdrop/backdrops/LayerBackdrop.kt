@@ -15,6 +15,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.GraphicsLayerScope
 import androidx.compose.ui.graphics.drawscope.ContentDrawScope
@@ -26,7 +27,7 @@ import androidx.compose.ui.graphics.rememberGraphicsLayer
 import androidx.compose.ui.layout.LayoutCoordinates
 import androidx.compose.ui.layout.positionInWindow
 import androidx.compose.ui.unit.Density
-import dev.lelonio.square.ui.glass.backdrop.Backdrop
+import dev.lelonio.square.ui.glass.backdrop.VersionedBackdrop
 import dev.lelonio.square.ui.glass.backdrop.internal.InverseLayerScope
 
 private val DefaultOnDraw: ContentDrawScope.() -> Unit = { drawContent() }
@@ -45,9 +46,22 @@ fun rememberLayerBackdrop(
 class LayerBackdrop internal constructor(
     val graphicsLayer: GraphicsLayer,
     internal val onDraw: ContentDrawScope.() -> Unit
-) : Backdrop {
+) : VersionedBackdrop {
 
     override val isCoordinatesDependent: Boolean = true
+
+    override fun currentVersion(): Int? =
+        if (hasRecording && layerCoordinates?.isAttached == true) contentVersion else null
+
+    override fun relativeOffset(selfCoordinates: LayoutCoordinates): Offset? {
+        val sourceCoordinates = layerCoordinates ?: return null
+        if (!sourceCoordinates.isAttached || !selfCoordinates.isAttached) return null
+        return try {
+            sourceCoordinates.localPositionOf(selfCoordinates)
+        } catch (_: Exception) {
+            null
+        }
+    }
 
     internal var layerCoordinates: LayoutCoordinates? by mutableStateOf(null)
 

@@ -249,39 +249,20 @@ fun BackdropEffectScope.liquidGlassMaterial(
 }
 
 /**
- * Single-pass hardware frost: one luminance-weighted RenderEffect blur instead of
- * two full-res blurs + two clipSDF scanline shaders + PLUS blend (cuts ~6 GPU FBOs per surface).
+ * Single-pass hardware frost: one direct RenderEffect blur instead of
+ * ColorMatrix + two full-res blurs + two clipSDF scanline shaders + PLUS blend
+ * (cuts ~7 GPU FBOs per frosted glass surface).
  */
 @androidx.annotation.RequiresApi(33)
 private fun BackdropEffectScope.singlePassFrost(
-    settings: LiquidGlassSettings,
+    @Suppress("UNUSED_PARAMETER") settings: LiquidGlassSettings,
     radius: Float,
 ): androidx.compose.ui.graphics.RenderEffect {
     val input = renderEffect?.asAndroidRenderEffect()
-    val weight = settings.frostWeight
-    val base = if (weight > 1f) 1f / weight else 1f
-    val slope = if (weight > 1f) 1f - 1f / weight else weight - 1f
-    val weighted = if (weight != 1f && weight > 0f) {
-        val filter = android.graphics.ColorMatrixColorFilter(
-            floatArrayOf(
-                1f, 0f, 0f, 0f, 0f,
-                0f, 1f, 0f, 0f, 0f,
-                0f, 0f, 1f, 0f, 0f,
-                slope * 0.2126f, slope * 0.7152f, slope * 0.0722f, base, 0f,
-            ),
-        )
-        if (input == null) {
-            android.graphics.RenderEffect.createColorFilterEffect(filter)
-        } else {
-            android.graphics.RenderEffect.createColorFilterEffect(filter, input)
-        }
-    } else {
-        input
-    }
-    val blurred = if (weighted == null) {
+    val blurred = if (input == null) {
         android.graphics.RenderEffect.createBlurEffect(radius, radius, android.graphics.Shader.TileMode.MIRROR)
     } else {
-        android.graphics.RenderEffect.createBlurEffect(radius, radius, weighted, android.graphics.Shader.TileMode.MIRROR)
+        android.graphics.RenderEffect.createBlurEffect(radius, radius, input, android.graphics.Shader.TileMode.MIRROR)
     }
     return blurred.asComposeRenderEffect()
 }

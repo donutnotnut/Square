@@ -537,9 +537,9 @@ fun Modifier.liquidGlass(
     } else {
         1f
     }
-    // Frosted iOS 27 surfaces look identical at 0.70x (~2.1x DPR on a 3x screen)
-    // while cutting pixel fill & blur work by ~50% across every pill, bar, and button.
-    val upstreamScale = if (config.ios27 && config.frost) 0.70f else 1f
+    // Frosted iOS 27 surfaces look identical at 0.65x (~1.95x DPR on a 3x screen)
+    // while cutting pixel fill & blur work by ~58% across every pill, bar, and button.
+    val upstreamScale = if (config.ios27 && config.frost) 0.65f else 1f
     val resolutionScale = (if (upstreamCapable) upstreamScale else backdropScale.coerceIn(0.05f, 1f)) * travelScale
     // A surface that names its own condition (the tab bar, mid-fold) still
     // obeys the app-wide one: either reason to hold the last capture is enough.

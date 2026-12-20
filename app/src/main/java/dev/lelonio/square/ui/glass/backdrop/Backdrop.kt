@@ -9,6 +9,7 @@
  */
 package dev.lelonio.square.ui.glass.backdrop
 
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.GraphicsLayerScope
 import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.layout.LayoutCoordinates
@@ -23,4 +24,16 @@ interface Backdrop {
         coordinates: LayoutCoordinates?,
         layerBlock: (GraphicsLayerScope.() -> Unit)? = null
     )
+}
+
+/**
+ * Optional version & coordinate provider for backdrops whose source content
+ * only changes when an underlying layer re-records. Returning `null` from
+ * [currentVersion] fails safe to always re-recording on draw.
+ */
+internal interface VersionedBackdrop : Backdrop {
+
+    fun currentVersion(): Int?
+
+    fun relativeOffset(selfCoordinates: LayoutCoordinates): Offset? = null
 }

@@ -389,6 +389,15 @@ private class DrawBackdropNode(
         }
 
     private var graphicsLayer: GraphicsLayer? = null
+    // Persistent GPU texture cache holding the post-RenderEffect output of [graphicsLayer].
+    // Android HWUI does not cache a RenderNode's RenderEffect result when compositingStrategy
+    // is Auto — it re-runs Blur + RuntimeShader into transient scratch FBOs every frame even
+    // when the backdrop is frozen (during scroll) or unchanged (lyrics/progress playback).
+    // Wrapping [graphicsLayer] in an Offscreen layer with renderEffect = null caches the
+    // filtered GPU texture until either the source layer or effects actually change.
+    private var bakedLayer: GraphicsLayer? = null
+    private var bakedDirty = true
+    private var bakedSize: IntSize = IntSize.Zero
 
     // Only allocated when loopBucket is non-null. One recorded+effect-processed
     // layer per bucket, reused forever once present — see drawBucketedLayer.
@@ -424,7 +433,7 @@ private class DrawBackdropNode(
     private var recordedBackdropOffset: Offset? = null
     private var recordedBackdropSize: IntSize = IntSize.Zero
 
-    private fun currentBackdropVersion(): Int? = (backdrop as? LayerBackdrop)?.contentVersion
+    private fun currentBackdropVersion(): Int? = (backdrop as? VersionedBackdrop)?.currentVersion()
 
     /** True if [rect] falls entirely inside a region [backdrop] declared static
      *  this generation — see [LayerBackdrop.isFullyStatic]. */
@@ -432,14 +441,7 @@ private class DrawBackdropNode(
         (backdrop as? LayerBackdrop)?.isFullyStatic(rect) == true
 
     private fun computeBackdropOffset(selfCoordinates: LayoutCoordinates): Offset? {
-        val source = backdrop as? LayerBackdrop ?: return null
-        val sourceCoordinates = source.layerCoordinates ?: return null
-        if (!sourceCoordinates.isAttached || !selfCoordinates.isAttached) return null
-        return try {
-            sourceCoordinates.localPositionOf(selfCoordinates)
-        } catch (_: Exception) {
-            null
-        }
+        return (backdrop as? VersionedBackdrop)?.relativeOffset(selfCoordinates)
     }
 
     /** Position of this surface within the backdrop source's coordinate space. */
@@ -735,6 +737,7 @@ private class DrawBackdropNode(
                 val fresh = requireGraphicsContext().createGraphicsLayer()
                 fresh.renderEffect = old.renderEffect
                 graphicsLayer = fresh
+                bakedDirty = true
                 handoverLayer?.let { requireGraphicsContext().releaseGraphicsLayer(it) }
                 handoverLayer = old
                 handoverStartedAt = System.nanoTime()
@@ -747,9 +750,13 @@ private class DrawBackdropNode(
                 val keeper = handoverLayer
                     ?: requireGraphicsContext().createGraphicsLayer().also { handoverLayer = it }
                 // A copy of what is on screen right now, to fade out from.
+                val copySource = bakedLayer?.takeIf { bakedSize == recordedBackdropSize } ?: layer
+                val savedTopLeft = copySource.topLeft
+                copySource.topLeft = IntOffset.Zero
                 recordLayer(this@DrawBackdropNode, keeper, size = recordedBackdropSize) {
-                    drawLayer(layer)
+                    drawLayer(copySource)
                 }
+                copySource.topLeft = savedTopLeft
                 keeper.renderEffect = null
                 handoverStartedAt = System.nanoTime()
             }
@@ -772,9 +779,30 @@ private class DrawBackdropNode(
                 lastRecordedAt = now
             }
 
-            layer.topLeft =
+            val topLeftOffset =
                 if (padding != 0f) IntOffset(-padding.toInt(), -padding.toInt())
                 else IntOffset.Zero
+
+            val activeLayer: GraphicsLayer
+            if (effectScope.renderEffect != null) {
+                val baked = bakedLayer ?: requireGraphicsContext().createGraphicsLayer().also {
+                    it.compositingStrategy = androidx.compose.ui.graphics.layer.CompositingStrategy.Offscreen
+                    bakedLayer = it
+                }
+                if (needsRecord || bakedDirty || bakedSize != recordSize) {
+                    layer.topLeft = IntOffset.Zero
+                    recordLayer(this@DrawBackdropNode, baked, size = recordSize) {
+                        drawLayer(layer)
+                    }
+                    bakedSize = recordSize
+                    bakedDirty = false
+                }
+                baked.topLeft = topLeftOffset
+                activeLayer = baked
+            } else {
+                layer.topLeft = topLeftOffset
+                activeLayer = layer
+            }
 
             val handover = handoverLayer
             val fade = if (handover != null && handoverStartedAt != 0L) {
@@ -788,7 +816,7 @@ private class DrawBackdropNode(
             if (holding && pictures && !needsRecord) {
                 if (picture == null && !pictureAsked) {
                     pictureAsked = true
-                    val source = layer
+                    val source = activeLayer
                     coroutineScope.launch {
                         val taken = runCatching { source.toImageBitmap() }.getOrNull()
                         if (dev.lelonio.square.ui.perf.FrameRate.pagePictures && taken != null) {
@@ -829,12 +857,12 @@ private class DrawBackdropNode(
 
             if (still != null && stillAlpha > 0f) {
                 fun DrawScope.paintStill() {
-                    translate(layer.topLeft.x.toFloat(), layer.topLeft.y.toFloat()) {
+                    translate(activeLayer.topLeft.x.toFloat(), activeLayer.topLeft.y.toFloat()) {
                         drawImage(still, alpha = stillAlpha)
                     }
                 }
                 if (stillAlpha < 1f) {
-                    paint(layer)
+                    paint(activeLayer)
                     scheduleFadeStep()
                 }
                 if (scale != 1f) {
@@ -843,12 +871,12 @@ private class DrawBackdropNode(
                     paintStill()
                 }
             } else if (fade < 1f && handover != null) {
-                handover.topLeft = layer.topLeft
+                handover.topLeft = activeLayer.topLeft
                 handover.alpha = 1f - fade
                 paint(handover)
-                layer.alpha = fade
-                paint(layer)
-                layer.alpha = 1f
+                activeLayer.alpha = fade
+                paint(activeLayer)
+                activeLayer.alpha = 1f
                 // Nothing else is changing, so the rest of the fade is run
                 // from the frame clock; see scheduleFadeStep.
                 scheduleFadeStep()
@@ -858,7 +886,7 @@ private class DrawBackdropNode(
                     handoverLayer = null
                     handoverStartedAt = 0L
                 }
-                paint(layer)
+                paint(activeLayer)
             }
 
             needsRecord
@@ -943,7 +971,14 @@ private class DrawBackdropNode(
         if (!isRenderEffectSupported()) return
 
         effectScope.apply(effects)
-        graphicsLayer?.renderEffect = effectScope.renderEffect
+        val newEffect = effectScope.renderEffect
+        graphicsLayer?.renderEffect = newEffect
+        bakedDirty = true
+        if (newEffect == null && bakedLayer != null) {
+            requireGraphicsContext().releaseGraphicsLayer(bakedLayer!!)
+            bakedLayer = null
+            bakedSize = IntSize.Zero
+        }
         val newPadding = effectScope.padding
         if (newPadding != padding) {
             padding = newPadding
@@ -956,6 +991,7 @@ private class DrawBackdropNode(
         graphicsLayer = graphicsContext.createGraphicsLayer()
 
         surfaceDirty = true
+        bakedDirty = true
         observeEffects()
     }
 
@@ -965,6 +1001,12 @@ private class DrawBackdropNode(
             graphicsContext.releaseGraphicsLayer(layer)
             graphicsLayer = null
         }
+        bakedLayer?.let { layer ->
+            graphicsContext.releaseGraphicsLayer(layer)
+            bakedLayer = null
+        }
+        bakedDirty = true
+        bakedSize = IntSize.Zero
         handoverLayer?.let { layer ->
             graphicsContext.releaseGraphicsLayer(layer)
             handoverLayer = null
