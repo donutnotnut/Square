@@ -690,9 +690,10 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         feedJob = viewModelScope.launch {
             // The gateway goes through the engine, which may still be starting.
             if (container.spotifySignedIn) withTimeoutOrNull(8000L) { awaitEngine() }
-            // The catalogue's new releases are the Web API's alone; the rest
-            // of the feed is the gateway's first.
-            val releases = if (!container.webApi.isReady) emptyList() else runCatching {
+            // The catalogue's new releases: the albums on Spotify's own New
+            // releases page, which needs no key of one's own; the Web API's
+            // list where that page has none.
+            val releases = gatewayReleases().ifEmpty { if (!container.webApi.isReady) emptyList() else runCatching {
                 container.api.newReleases().albums?.items.orEmpty().mapNotNull { album ->
                     SearchItem(
                         uri = album.uri ?: return@mapNotNull null,
@@ -702,7 +703,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                     )
                 }
             }.onFailure { android.util.Log.w(TAG, "new releases unavailable: ${describe(it)}") }
-                .getOrDefault(emptyList())
+                .getOrDefault(emptyList()) }
 
             val artists = container.gateway.topContent("SHORT_TERM", artists = TOP_ARTISTS, tracks = 0)
                 ?.first?.takeIf { it.isNotEmpty() }
@@ -1871,6 +1872,14 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     val search: StateFlow<SearchState> = _search.asStateFlow()
     private var searchJob: Job? = null
 
+    private data class SearchKey(val backend: Any, val query: String)
+
+    /** The last few searches and when they were asked. */
+    private val searchCache = object : LinkedHashMap<SearchKey, Pair<Long, SearchResults>>(16, 0.75f, true) {
+        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<SearchKey, Pair<Long, SearchResults>>?) =
+            size > SEARCH_CACHE_SIZE
+    }
+
     /** How far into the results the next page starts. */
     private var searchOffset = 0
     private var searchMoreJob: Job? = null
@@ -1918,9 +1927,31 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
             return
         }
 
+        val asked = android.os.SystemClock.elapsedRealtime()
+
+        // Asked a moment ago, as happens on every letter taken back: the answer
+        // is still here and there is nothing to wait for.
+        val key = SearchKey(backend, query.trim())
+        searchCache[key]
+            ?.takeIf { asked - it.first < SEARCH_CACHE_MS }
+            ?.let { (_, results) ->
+                searchOffset = SEARCH_PAGE
+                _search.value = _search.value.copy(
+                    loading = false,
+                    error = null,
+                    results = results,
+                    needsSetup = false,
+                    loadingMore = false,
+                    exhausted = false,
+                )
+                return
+            }
+
+        // Marked as loading from the first letter, so the rows still on screen
+        // are not asked for a next page under the new words.
+        _search.value = _search.value.copy(loading = true, error = null, loadingMore = false)
         searchJob = viewModelScope.launch {
             delay(SEARCH_DEBOUNCE_MS)
-            _search.value = _search.value.copy(loading = true, error = null)
             runCatching {
                 backend.search(
                     query,
@@ -1938,6 +1969,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                     // would otherwise land on top of the newer one.
                     currentCoroutineContext().ensureActive()
                     searchOffset = SEARCH_PAGE
+                    if (!results.isEmpty) searchCache[key] = asked to results
                     _search.value = _search.value.copy(
                         loading = false,
                         results = results,
@@ -3798,6 +3830,21 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
      * list are on "made for you", and the charts are how it knows to leave
      * them to New.
      */
+    /** The albums of Spotify's New releases page, read as the New tab reads it. */
+    private suspend fun gatewayReleases(): List<SearchItem> {
+        val page = _releasesPage.value.ifEmpty {
+            withContext(Dispatchers.IO) {
+                container.gateway.browsePage(dev.lelonio.square.data.SpotifyBrowse.Pages.NEW_RELEASES)
+                    ?.let { dev.lelonio.square.data.SpotifyBrowse.parse(it) }
+                    .orEmpty()
+            }.also { if (it.isNotEmpty() && _releasesPage.value.isEmpty()) _releasesPage.value = it }
+        }
+        return page.flatMap { it.items }
+            .filter { it.uri.startsWith("spotify:album:") }
+            .distinctBy { it.uri }
+            .map { SearchItem(uri = it.uri, title = it.name, subtitle = it.subtitle.orEmpty(), artworkUrl = it.artworkUrl) }
+    }
+
     fun loadBrowse() {
         if (browseJob?.isActive == true) return
         if (_releasesPage.value.isNotEmpty() && _madeForYouPage.value.isNotEmpty()) return
@@ -6121,6 +6168,9 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         }
 
         if (!uri.startsWith("spotify:playlist:")) return null
+        // The whole list at once, as Spotify's app reads it; the gateway's
+        // pages when it cannot be.
+        Catalog.playlistWhole(uri)?.let { return it }
         gatewayTracks(base, showProgress) { offset ->
             container.gateway.playlistTracks(uri, offset)
         }?.let { return completeSparse(it) }
@@ -7789,7 +7839,9 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         /** How many track lists to keep resolved; see contextCache. */
         const val CONTEXT_CACHE_SIZE = 8
 
-        const val SEARCH_DEBOUNCE_MS = 350L
+        const val SEARCH_DEBOUNCE_MS = 300L
+        const val SEARCH_CACHE_SIZE = 30
+        const val SEARCH_CACHE_MS = 5 * 60 * 1000L
 
         /** How many of each kind a page of results holds; see Gateway. */
         const val SEARCH_PAGE = 20

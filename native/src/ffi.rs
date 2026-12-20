@@ -680,6 +680,22 @@ pub extern "system" fn Java_dev_lelonio_square_nativecore_NativeBridge_nativeTra
 }
 
 #[no_mangle]
+pub extern "system" fn Java_dev_lelonio_square_nativecore_NativeBridge_nativePlaylistWhole(
+    mut env: JNIEnv,
+    _class: JClass,
+    uri: JString,
+) -> jstring {
+    let uri = match read_string(&mut env, &uri) {
+        Ok(value) => value,
+        Err(message) => {
+            let _ = env.throw_new(EXCEPTION, message);
+            return JObject::null().into_raw() as jstring;
+        }
+    };
+    guard_string(&mut env, "PlaylistWhole", || catalog::playlist_whole(&uri))
+}
+
+#[no_mangle]
 pub extern "system" fn Java_dev_lelonio_square_nativecore_NativeBridge_nativeTracksMetadata(
     mut env: JNIEnv,
     _class: JClass,
@@ -1055,6 +1071,23 @@ pub extern "system" fn Java_dev_lelonio_square_nativecore_NativeBridge_nativeSpc
     let path = read_string(&mut env, &path);
     let body = read_string(&mut env, &body);
     guard_string(&mut env, "Spclient", || crate::remote::raw(&method?, &path?, body?))
+}
+
+/// An spclient request with a binary body, both ways in base64.
+#[no_mangle]
+pub extern "system" fn Java_dev_lelonio_square_nativecore_NativeBridge_nativeSpclientBytes(
+    mut env: JNIEnv,
+    _class: JClass,
+    method: JString,
+    path: JString,
+    body: JString,
+    headers: JString,
+) -> jstring {
+    let method = read_string(&mut env, &method);
+    let path = read_string(&mut env, &path);
+    let body = read_string(&mut env, &body);
+    let headers = read_string(&mut env, &headers);
+    guard_string(&mut env, "SpclientBytes", || crate::remote::raw_bytes(&method?, &path?, &body?, &headers?))
 }
 
 /// Every Connect device the account can see, this one included.

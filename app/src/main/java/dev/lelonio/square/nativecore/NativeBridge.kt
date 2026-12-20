@@ -185,6 +185,13 @@ object NativeBridge {
     /** Any spclient request as the engine's session, for a probe: the body, or an exception. Blocking. */
     fun spclient(method: String, path: String, body: String = ""): String = nativeSpclient(method, path, body)
 
+    /** An spclient request with a binary body: [body] and the answer in base64, [headers] as "Name: value" lines. Blocking. */
+    fun spclientBytes(method: String, path: String, body: ByteArray = ByteArray(0), headers: String = ""): ByteArray =
+        android.util.Base64.decode(
+            nativeSpclientBytes(method, path, android.util.Base64.encodeToString(body, android.util.Base64.NO_WRAP), headers),
+            android.util.Base64.DEFAULT,
+        )
+
     fun setConnectHidden(hidden: Boolean) {
         runCatching { nativeSetConnectHidden(hidden) }
     }
@@ -507,6 +514,13 @@ object NativeBridge {
      */
     fun tracksMetadata(urisJson: String): String = nativeTracksMetadata(urisJson)
 
+    /**
+     * A whole playlist in one go, as Spotify's app reads it: a JSON array of
+     * tracks as [tracksMetadata] gives them, each with its `addedAt`, or the
+     * string `null` when it has to be read by pages.
+     */
+    fun playlistWhole(uri: String): String = nativePlaylistWhole(uri)
+
     /** Lyrics JSON for a track, or the string `null` when Spotify has none. */
     fun lyrics(trackUri: String): String = nativeLyrics(trackUri)
 
@@ -624,6 +638,7 @@ object NativeBridge {
     private external fun nativePlayingCodec(): String?
     private external fun nativeSetConnectHidden(hidden: Boolean)
     private external fun nativeSpclient(method: String, path: String, body: String): String
+    private external fun nativeSpclientBytes(method: String, path: String, body: String, headers: String): String
     private external fun nativeSetQuality(bitrateKbps: Int, crossfadeMs: Int)
     private external fun nativeSetNormalisation(on: Boolean, pregainDb: Float)
     private external fun nativeSetKeepSounding(on: Boolean)
@@ -759,6 +774,7 @@ object NativeBridge {
     private external fun nativeSetPlaylistPublic(uri: String, public: Boolean)
     private external fun nativeContextTracks(contextUri: String): String
     private external fun nativeTracksMetadata(urisJson: String): String
+    private external fun nativePlaylistWhole(uri: String): String
     private external fun nativeLyrics(trackUri: String): String
     private external fun nativeTrackRelatives(trackUri: String): String
     private external fun nativeCanvas(trackUri: String): String
