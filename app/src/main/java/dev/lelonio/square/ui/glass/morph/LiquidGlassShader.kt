@@ -100,6 +100,30 @@ internal object LiquidGlassShader {
                 Regex("float clipSDF\\(float2 p\\) \\{[^}]*\\}"),
                 "float clipSDF(float2 p) { return sdf0(p); }",
             )
+            // Single rounded-rect glass can use the exact analytic gradient in 1 call
+            // instead of 4 extra finite-difference sceneSDF evaluations per edge pixel.
+            .replace(
+                """    if (sd > -deepBound) {
+        float sdPX = sceneSDF(fragCoord + float2(stepDist, 0.0), uBlend);
+        float sdMX = sceneSDF(fragCoord - float2(stepDist, 0.0), uBlend);
+        float sdPY = sceneSDF(fragCoord + float2(0.0, stepDist), uBlend);
+        float sdMY = sceneSDF(fragCoord - float2(0.0, stepDist), uBlend);
+        gdx = (sdPX - sdMX) / (2.0 * stepDist);
+        gdy = (sdPY - sdMY) / (2.0 * stepDist);
+        gradMag = sqrt(gdx * gdx + gdy * gdy);
+        // In a group the blend's necks flatten the field; held at 0.85 so
+        // the distance there is not overstated.
+        float safeGrad = uNumShapes > 1.5 ? max(gradMag, 0.85) : gradMag;
+        sdN = (safeGrad > 0.1) ? sd / safeGrad : sd;
+    }""",
+                """    if (sd > -deepBound) {
+        float3 g0 = grad0(fragCoord);
+        gdx = g0.y;
+        gdy = g0.z;
+        gradMag = 1.0;
+        sdN = g0.x;
+    }""",
+            )
     }
 
     /** Between [from] and [to], exclusive of [to], [with] in place. */
@@ -110,17 +134,10 @@ internal object LiquidGlassShader {
         return text.substring(0, a) + with + text.substring(b)
     }
 
-    /** The bilinear sample, over one picture: four taps and no coverage. */
+    /** Hardware bilinear sample over one picture: 1 tap instead of 4 manual taps. */
     private const val TEXTURE_BILINEAR_SINGLE = """
 float4 textureBilinear(float2 uv, float2 size, float2 invSize) {
-    float2 px = uv * size - 0.5;
-    float2 f = fract(px);
-    float2 p0 = floor(px);
-    float4 c0 = float4(content.eval(p0 + 0.5));
-    float4 c1 = float4(content.eval(p0 + float2(1.5, 0.5)));
-    float4 c2 = float4(content.eval(p0 + float2(0.5, 1.5)));
-    float4 c3 = float4(content.eval(p0 + 1.5));
-    return mix(mix(c0, c1, f.x), mix(c2, c3, f.x), f.y);
+    return float4(content.eval(uv * size));
 }
 
 """
@@ -572,6 +589,12 @@ float3 texelAt(float2 p) {
 //   frost = op * cloud + (1 - op) * max(ghost, cloud - clamp)   (clamp > 0)
 //   frost = op * cloud + (1 - op) * min(ghost, cloud - clamp)   (clamp < 0)
 float3 frostAt(float2 p, float2 q) {
+    // Fast single-pass hardware frost: backdrop is already smoothly blurred by
+    // one hardware RenderEffect blur pass (no interleaved scanlines or 6-tap exp loop).
+    if (uFrost.z < 0.0) {
+        float4 c = backdropWithClip(p, 1.0);
+        return c.a > 0.001 ? c.rgb / c.a : c.rgb;
+    }
     float2 qb = floor(q);
     float ya = qb.y - mod(qb.y + 1.0, 2.0);
     float t = clamp((q.y - (ya + 0.5)) * 0.5, 0.0, 1.0);
@@ -848,9 +871,14 @@ half4 main(float2 fragCoord) {
 
     float4 refractColor;
     if (uFrost.x > 0.0 && hairline <= 0.0) {
-        // Frosted body: the frost below replaces the colour, and only
-        // whether a backdrop was captured here is kept.
-        refractColor = float4(0.0, 0.0, 0.0, backdropWithClip(screenUV * physTexSize, 1.0).a);
+        if (uFrost.z < 0.0) {
+            // Single-pass hardware frost: one refracted sample yields both colour and alpha.
+            refractColor = backdropWithClip(fragCoord + lensDisplacement, 1.0);
+        } else {
+            // Frosted body: the frost below replaces the colour, and only
+            // whether a backdrop was captured here is kept.
+            refractColor = float4(0.0, 0.0, 0.0, backdropWithClip(screenUV * physTexSize, 1.0).a);
+        }
     } else if (normalLenSq < 1e-4 && dot(displacement, displacement) < 1e-4) {
         // Flat interior: the sample sits on a pixel's centre, where the
         // bilinear sample is that one pixel. Under a pinch it is not.
@@ -897,7 +925,7 @@ half4 main(float2 fragCoord) {
     if (uFrost.x > 0.0) {
         // The frosted, lensed body; the hairline keeps the sharp sample just
         // outside the shape that it was given above.
-        if (hairline < 0.999) {
+        if (hairline < 0.999 && (uFrost.z >= 0.0 || hairline > 0.0)) {
             float2 fp = fragCoord + lensDisplacement;
             float2 fq = fragCoord - rimN * max(0.0, 4.0 * dprScale - rimDist);
             float3 frost = frostAt(fp, fq);

@@ -55,7 +55,12 @@ fun BackdropEffectScope.liquidGlassMaterial(
     // blur's reach of it, and the rest mirrored: the whole reach grew every
     // surface's layer by its radius on each side, nearly four times the
     // pixels on a chip, for an edge that reads the same.
-    val frostRadius = if (settings.effectiveFrost > 0f) blurRadiusForSigma(settings.effectiveFrost * dpr) else 0f
+    val frostRadius = if (settings.effectiveFrost > 0f) {
+        blurRadiusForSigma(settings.effectiveFrost * dpr * SINGLE_PASS_FROST_SCALE)
+            .coerceAtMost(MAX_FROST_BLUR_RADIUS_PX)
+    } else {
+        0f
+    }
     if (frostRadius * FROST_REACH > padding) padding = frostRadius * FROST_REACH
     // Under a frost the page shows only as its colours, which move slowly
     // however fast the page does: a capture held while it scrolls is taken
@@ -189,6 +194,7 @@ fun BackdropEffectScope.liquidGlassMaterial(
     // Set every time: a pooled shader keeps what the last pane left.
     shader.setFloatUniform("uClear", if (settings.clear) 1f else 0f)
     shader.setFloatUniform("uBodyShade", settings.effectiveBodyShade.coerceIn(0f, 1f))
+    val useFastFrost = frostRadius > 0f && android.os.Build.VERSION.SDK_INT >= 33
     val ghostSigma = settings.effectiveBlur * dpr
     shader.setFloatUniform(
         "uFrost",
@@ -199,7 +205,8 @@ fun BackdropEffectScope.liquidGlassMaterial(
             0f
         },
         settings.frostClamp.coerceIn(-1f, 1f),
-        if (ghostSigma > LiquidGlassSettings.FROST_GHOST_MAX_SIGMA) 0f else ghostSigma,
+        // Negative sigma signals single-pass hardware frost (no interleaved scanlines / 6-tap exp loop).
+        if (useFastFrost) -1f else if (ghostSigma > LiquidGlassSettings.FROST_GHOST_MAX_SIGMA) 0f else ghostSigma,
         settings.blurWeight.coerceAtLeast(0f),
     )
     shader.setFloatUniform("uFace", face.faceBlack, face.faceWhite, face.faceMaxLuma, face.faceFillAlpha)
@@ -235,11 +242,48 @@ fun BackdropEffectScope.liquidGlassMaterial(
         shader.setFloatUniform("uShadowB", 0f, 0f, 0f, 0f)
     }
 
-    if (frostRadius > 0f && android.os.Build.VERSION.SDK_INT >= 33) {
-        val rows = frostRows(settings, frostRadius, shapes?.size ?: 1, shapeData, blendPx * contentScale) ?: return
-        renderEffect = rows
+    if (useFastFrost) {
+        renderEffect = singlePassFrost(settings, frostRadius)
     }
     effect(RuntimeShaderEffect(shader, "content"))
+}
+
+/**
+ * Single-pass hardware frost: one luminance-weighted RenderEffect blur instead of
+ * two full-res blurs + two clipSDF scanline shaders + PLUS blend (cuts ~6 GPU FBOs per surface).
+ */
+@androidx.annotation.RequiresApi(33)
+private fun BackdropEffectScope.singlePassFrost(
+    settings: LiquidGlassSettings,
+    radius: Float,
+): androidx.compose.ui.graphics.RenderEffect {
+    val input = renderEffect?.asAndroidRenderEffect()
+    val weight = settings.frostWeight
+    val base = if (weight > 1f) 1f / weight else 1f
+    val slope = if (weight > 1f) 1f - 1f / weight else weight - 1f
+    val weighted = if (weight != 1f && weight > 0f) {
+        val filter = android.graphics.ColorMatrixColorFilter(
+            floatArrayOf(
+                1f, 0f, 0f, 0f, 0f,
+                0f, 1f, 0f, 0f, 0f,
+                0f, 0f, 1f, 0f, 0f,
+                slope * 0.2126f, slope * 0.7152f, slope * 0.0722f, base, 0f,
+            ),
+        )
+        if (input == null) {
+            android.graphics.RenderEffect.createColorFilterEffect(filter)
+        } else {
+            android.graphics.RenderEffect.createColorFilterEffect(filter, input)
+        }
+    } else {
+        input
+    }
+    val blurred = if (weighted == null) {
+        android.graphics.RenderEffect.createBlurEffect(radius, radius, android.graphics.Shader.TileMode.MIRROR)
+    } else {
+        android.graphics.RenderEffect.createBlurEffect(radius, radius, weighted, android.graphics.Shader.TileMode.MIRROR)
+    }
+    return blurred.asComposeRenderEffect()
 }
 
 /**
@@ -331,7 +375,13 @@ private const val GHOST_SHARE = 0.3f
 private const val FROST_HOLD_REFRESH_MS = 300f
 
 /** How much of the frost's blur radius a surface records beyond its edge. */
-private const val FROST_REACH = 0.5f
+private const val FROST_REACH = 0.25f
+
+/** Keeps single-pass frost visually balanced with the original cloud+ghost mix. */
+private const val SINGLE_PASS_FROST_SCALE = 0.78f
+
+/** Caps per-surface Gaussian blur radius in recorded pixels to avoid Skia multi-level scratch FBO spikes. */
+private const val MAX_FROST_BLUR_RADIUS_PX = 34f
 
 /**
  * Upstream's blur pass takes a Gaussian sigma; Android's takes a radius it

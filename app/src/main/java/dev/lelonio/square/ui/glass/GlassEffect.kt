@@ -537,7 +537,10 @@ fun Modifier.liquidGlass(
     } else {
         1f
     }
-    val resolutionScale = (if (upstreamCapable) 1f else backdropScale.coerceIn(0.05f, 1f)) * travelScale
+    // Frosted iOS 27 surfaces look identical at 0.70x (~2.1x DPR on a 3x screen)
+    // while cutting pixel fill & blur work by ~50% across every pill, bar, and button.
+    val upstreamScale = if (config.ios27 && config.frost) 0.70f else 1f
+    val resolutionScale = (if (upstreamCapable) upstreamScale else backdropScale.coerceIn(0.05f, 1f)) * travelScale
     // A surface that names its own condition (the tab bar, mid-fold) still
     // obeys the app-wide one: either reason to hold the last capture is enough.
     val appFrozen = LocalGlassFrozen.current
@@ -711,12 +714,8 @@ fun Modifier.liquidGlass(
         }
     }
     // Upstream's blur is a sigma in logical pixels; Android's takes a radius.
-    // Under a frost a blur the shader can draw itself has no pass of its own.
-    val upstreamBlurPx = if (clear ||
-        upstreamSettings.effectiveFrost > 0f &&
-        upstreamSettings.effectiveBlur * density.density <=
-        dev.lelonio.square.ui.glass.morph.LiquidGlassSettings.FROST_GHOST_MAX_SIGMA
-    ) {
+    // Under single-pass frost, liquidGlassMaterial runs the one hardware blur pass itself.
+    val upstreamBlurPx = if (clear || upstreamSettings.effectiveFrost > 0f) {
         0f
     } else {
         dev.lelonio.square.ui.glass.morph.blurRadiusForSigma(
