@@ -11,11 +11,13 @@ class SkipFadePlayer(
     private val fades: YouTubeFadeController,
     /** Zero while the listener has the setting off; see PreferencesStore. */
     private val fadeMs: () -> Int,
+    private val onRelease: () -> Unit = {},
 ) : dev.lelonio.square.playback.PlayNextPlayer(player) {
 
     private fun changing(change: () -> Unit) = fades.changeWith(fadeMs(), change)
 
     override fun release() {
+        onRelease()
         fades.release()
         super.release()
         fades.releaseMixer()

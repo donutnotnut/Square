@@ -106,7 +106,7 @@ fun YouTubeLoginScreen(account: YouTubeAccount, onDone: () -> Unit) {
             YouTube.visitorData = visitorData
             YouTube.dataSyncId = dataSyncId
 
-            fun keep(name: String) {
+            suspend fun keep(name: String) {
                 webViewHolder[0]?.apply {
                     stopLoading()
                     clearHistory()
@@ -117,12 +117,14 @@ fun YouTubeLoginScreen(account: YouTubeAccount, onDone: () -> Unit) {
                     clearFocus()
                     isFocusable = false
                 }
-                account.save(
-                    cookie = cookie,
-                    visitorData = visitorData,
-                    dataSyncId = dataSyncId,
-                    name = name,
-                )
+                kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                    account.save(
+                        cookie = cookie,
+                        visitorData = visitorData,
+                        dataSyncId = dataSyncId,
+                        name = name,
+                    )
+                }
                 close()
             }
 
@@ -386,6 +388,15 @@ fun YouTubeLoginScreen(account: YouTubeAccount, onDone: () -> Unit) {
                         webViewHolder[0] = this
                         loadUrl(SIGN_IN_URL)
                     }
+                },
+                onRelease = { view ->
+                    if (webViewHolder[0] === view) webViewHolder[0] = null
+                    view.handler?.removeCallbacksAndMessages(null)
+                    view.stopLoading()
+                    view.clearFocus()
+                    view.webViewClient = WebViewClient()
+                    view.webChromeClient = null
+                    view.destroy()
                 },
             )
             // The account being checked, once Google has let it in: a moment

@@ -193,8 +193,6 @@ fun GlassProgressBar(
         return
     }
 
-    val progress = scrubbing ?: progressOf(positionMs.value, durationMs)
-
     Box(
         modifier
             .then(dots)
@@ -243,6 +241,7 @@ fun GlassProgressBar(
                 .background(accentColor)
                 .fillMaxHeight()
                 .layout { measurable, constraints ->
+                    val progress = scrubbing ?: progressOf(positionMs.value, durationMs)
                     val placeable = measurable.measure(constraints)
                     val w = (constraints.maxWidth * progress).roundToInt()
                     layout(w, placeable.height) { placeable.place(0, 0) }

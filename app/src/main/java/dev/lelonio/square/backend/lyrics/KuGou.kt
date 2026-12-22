@@ -100,16 +100,19 @@ object KuGou {
         if (raw.size <= 4 || String(raw, 0, 4, Charsets.US_ASCII) != "krc1") return null
         val body = ByteArray(raw.size - 4) { i -> (raw[i + 4].toInt() xor KEY[i % KEY.size]).toByte() }
         val inflater = java.util.zip.Inflater()
-        inflater.setInput(body)
-        val out = java.io.ByteArrayOutputStream()
-        val buffer = ByteArray(8192)
-        while (!inflater.finished()) {
-            val n = inflater.inflate(buffer)
-            if (n == 0 && (inflater.needsInput() || inflater.needsDictionary())) break
-            out.write(buffer, 0, n)
+        return try {
+            inflater.setInput(body)
+            val out = java.io.ByteArrayOutputStream()
+            val buffer = ByteArray(8192)
+            while (!inflater.finished()) {
+                val n = inflater.inflate(buffer)
+                if (n == 0 && (inflater.needsInput() || inflater.needsDictionary())) break
+                out.write(buffer, 0, n)
+            }
+            out.toString("UTF-8")
+        } finally {
+            inflater.end()
         }
-        inflater.end()
-        return out.toString("UTF-8")
     }
 
     /**

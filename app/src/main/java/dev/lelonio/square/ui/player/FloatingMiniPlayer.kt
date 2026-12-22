@@ -135,6 +135,14 @@ fun FloatingMiniPlayer(
         PlayerMorph.locals = locals
         PlayerMorph.light = glow.modifier
     }
+    androidx.compose.runtime.DisposableEffect(glow) {
+        onDispose {
+            if (PlayerMorph.light === glow.modifier) {
+                PlayerMorph.light = null
+                PlayerMorph.locals = null
+            }
+        }
+    }
 
     val offsetX = remember { Animatable(0f) }
     var dragStart by remember { mutableStateOf(0L) }

@@ -329,6 +329,14 @@ fun BoxScope.GlassChoiceMenu(
     // spring waits for it: the glass reads the page under the area the menu
     // will cover, and an area that grew once the rows were measured read it
     // a second time, leaving the glass missing for the frames that took.
+    // Defer GraphicsLayer + RuntimeShader allocation until the menu is actually opened at least once.
+    var everOpened by remember { mutableStateOf(false) }
+    if (visible) everOpened = true
+    if (!everOpened) {
+        if (trigger != null) androidx.compose.runtime.SideEffect { trigger.morph = null }
+        return
+    }
+
     var rowsHeight by remember { mutableIntStateOf(0) }
     // The finger on the open menu: the highlight under it, and the pull that
     // moves the pane; see MenuTouch.
@@ -477,13 +485,15 @@ fun BoxScope.GlassChoiceMenu(
                 )
             },
     ) {
+        val latestFrame = androidx.compose.runtime.rememberUpdatedState(frame)
+        val rowMorphProvider = remember(latestFrame) { { latestFrame.value().rows } }
         // The rows, inside blob B: laid out at the menu's width against its
         // top right, scaled with the container and clipped to it, as
         // upstream's _buildBodyContent and GlassContainer do.
         androidx.compose.runtime.CompositionLocalProvider(
             dev.lelonio.square.ui.theme.LocalInkOverride provides dev.lelonio.square.ui.theme.AppInk,
             LocalMenuOpen provides visible,
-            LocalChoiceRowMorph provides { frame().rows },
+            LocalChoiceRowMorph provides rowMorphProvider,
             LocalMenuTouch provides touch,
         ) {
             Column(

@@ -1059,6 +1059,7 @@ fun PlaylistScreen(
                     (pageTall * FULL_COVER / artTall[0].coerceAtLeast(1)).coerceAtLeast(1f)
                 },
                 record = coverLayer,
+                recordActive = { barShown.value },
                 artPx = with(density) { artHeight.roundToPx() },
                 imageAspect = shownAspect,
                 pending = state.heroPending,
@@ -1237,7 +1238,7 @@ fun PlaylistScreen(
                     }
                 }
                 .nestedScroll(listBackdropFreeze.connection)
-                .layerBackdrop(listBackdrop, frozen = { listBackdropFreeze.frozen() || listState.isScrollInProgress })
+                .layerBackdrop(listBackdrop, frozen = { !listBackdropRecording || listBackdropFreeze.frozen() || listState.isScrollInProgress })
                 .nestedScroll(headerScroll),
             contentPadding = PaddingValues(
                 top = collapsedHeight,
@@ -1576,7 +1577,7 @@ fun PlaylistScreen(
                                 Modifier.draggableHandle(
                                     onDragStarted = {
                                         haptics.performHapticFeedback(androidx.compose.ui.hapticfeedback.HapticFeedbackType.LongPress)
-                                        dragFrom = visible.indices.firstOrNull { keyedRows(visible)[it].first == rowKey }
+                                        dragFrom = dragRows.indexOfFirst { it.first == rowKey }.takeIf { it >= 0 }
                                     },
                                     onDragStopped = {
                                         val from = dragFrom
@@ -2636,6 +2637,7 @@ private fun HeroArt(
     fullScale: () -> Float,
     /** Where the picture is kept as drawn, for the top bar; see there. */
     record: androidx.compose.ui.graphics.layer.GraphicsLayer,
+    recordActive: () -> Boolean = { true },
     /** How tall the picture itself is within the header. */
     artPx: Int,
     /** The picture's own proportions, where the catalogue gave them. */
@@ -2719,7 +2721,7 @@ private fun HeroArt(
             }
             // Innermost, so it is the picture itself, unmoved and uncut.
             .drawWithContent {
-                keepContent(record)
+                if (recordActive()) keepContent(record) else drawContent()
             },
     )
 }
@@ -3321,7 +3323,7 @@ private fun AlbumStrip(
             contentPadding = PaddingValues(horizontal = 24.dp),
             horizontalArrangement = Arrangement.spacedBy(14.dp),
         ) {
-            items(items = albums, key = { it.uri }) { album ->
+            itemsIndexed(items = albums, key = { idx, it -> "${it.uri}#$idx" }) { _, album ->
                 dev.lelonio.square.ui.perf.PrefetchPageTint(album.uri, album.title)
                 PageCard { card ->
                     Column(

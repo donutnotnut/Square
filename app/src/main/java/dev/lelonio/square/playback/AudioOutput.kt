@@ -475,8 +475,8 @@ class AudioOutput {
             synchronized(this) {
                 if (generation != fadeGeneration.get() || output !== track) return@execute
                 flushBuffered(output, resume = !held)
-                suspendReverb()
                 discarding = false
+                applyReverb()
             }
             ramp(output, 1f, FADE_IN_MS, generation)
         }
@@ -498,6 +498,7 @@ class AudioOutput {
         synchronized(this) {
             val generation = fadeGeneration.incrementAndGet()
             discarding = false
+            applyReverb()
             val output = track ?: return
             fadeExecutor.execute { ramp(output, 1f, FADE_IN_MS, generation) }
         }
@@ -1024,7 +1025,14 @@ class AudioOutput {
     fun release() {
         synchronized(this) {
             fadeGeneration.incrementAndGet()
+            playing = false
+            held = false
+            discarding = false
+            currentGain = 1f
+            duckFactor = 1f
+            reverbDuck = 1f
             suspendReverb()
+            HiFi.release()
             resetBufferedPosition()
             synchronized(stretcherLock) { resetStretcher() }
             track?.run {

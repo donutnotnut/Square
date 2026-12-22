@@ -316,6 +316,10 @@ object SoloistEngine {
         private set
 
     private lateinit var app: Context
+    private val ioScope = kotlinx.coroutines.CoroutineScope(
+        kotlinx.coroutines.SupervisorJob() + kotlinx.coroutines.Dispatchers.IO,
+    )
+    private val launchGeneration = java.util.concurrent.atomic.AtomicLong(0)
     private val client = OkHttpClient.Builder().pingInterval(20, TimeUnit.SECONDS).build()
 
     @Volatile
@@ -363,7 +367,7 @@ object SoloistEngine {
         _failed.value = reason ?: "Soloist stopped"
         refresh(app)
         // A build past its date is the likeliest cause, and the cure.
-        kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.Dispatchers.IO).launch {
+        ioScope.launch {
             SoloistDownload.fetch(app, force = true)
         }
     }
@@ -412,7 +416,7 @@ object SoloistEngine {
         // Let go of while it was only waiting for its sign-in: nothing plays
         // through it, so it simply stops. (Playing, the service stops it once
         // librespot has taken the queue back.)
-        if (!enabled && !playing) stop()
+        if (!enabled && !playing) ioScope.launch { stop() }
     }
 
     /** Re-reads what Soloist has, after a key, a download or a sign-in. */
@@ -455,10 +459,11 @@ object SoloistEngine {
         dev.lelonio.square.playback.HiFi.init(app)
         if (process?.isAlive == true || launching) return
         launching = true
+        val gen = launchGeneration.incrementAndGet()
         _setup.update { it.copy(launchFailed = false) }
         thread(name = "soloist-launch") {
             try {
-                launch()
+                launch(gen)
             } catch (t: Throwable) {
                 Log.e(TAG, "start failed", t)
                 _setup.update { it.copy(launchFailed = true) }
@@ -470,6 +475,7 @@ object SoloistEngine {
 
     @Synchronized
     fun stop() {
+        launchGeneration.incrementAndGet()
         socketPort = 0
         socket?.close(1000, null)
         socket = null
@@ -572,7 +578,7 @@ object SoloistEngine {
     fun setQuality(context: Context, level: Int) {
         prefs(context).edit().putInt("quality", level).apply()
         val device = deviceId ?: return
-        kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.Dispatchers.IO).launch {
+        ioScope.launch {
             PlaybackSettings.setQuality(device, level)
         }
     }
@@ -583,7 +589,7 @@ object SoloistEngine {
      * seconds, and asked about then is "not found": asked again until it is.
      */
     private fun syncQuality(device: String) {
-        kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.Dispatchers.IO).launch {
+        ioScope.launch {
             repeat(6) { attempt ->
                 kotlinx.coroutines.delay(if (attempt == 0) 3_000L else 10_000L)
                 if (deviceId != device) return@launch
@@ -627,7 +633,8 @@ object SoloistEngine {
         return (free / 10).coerceIn(300L, 2048L)
     }
 
-    private fun launch() {
+    private fun launch(gen: Long) {
+        if (launchGeneration.get() != gen) return
         killStrays()
         val dir = SoloistRuntime.install(app)
         if (!SoloistRuntime.binary(app).exists()) {
@@ -636,7 +643,7 @@ object SoloistEngine {
         }
         // A newer build, when Spotify has one: Soloist builds stop working
         // about ninety days after release. Taken at the next start.
-        kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.Dispatchers.IO).launch {
+        ioScope.launch {
             SoloistDownload.fetch(app)
         }
         SoloistRuntime.writeResolver(app, dir)
@@ -687,9 +694,20 @@ object SoloistEngine {
 
         val started = builder.start()
         val startedAt = System.currentTimeMillis()
-        runStartedAt = startedAt
-        process = started
-        launching = false
+        val cancelled = synchronized(this) {
+            if (launchGeneration.get() != gen) {
+                true
+            } else {
+                runStartedAt = startedAt
+                process = started
+                launching = false
+                false
+            }
+        }
+        if (cancelled) {
+            runCatching { started.destroyForcibly() }
+            return
+        }
         _state.update { it.copy(running = true) }
         Log.i(TAG, "started")
         val recent = ArrayDeque<String>()

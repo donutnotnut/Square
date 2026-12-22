@@ -1,6 +1,7 @@
 package dev.lelonio.square.download
 
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
 import org.json.JSONObject
 import kotlinx.coroutines.withContext
 import java.io.File
@@ -76,9 +77,11 @@ object DownloadExtras {
         forgetArtAnswers()
         // Answers filed by a matching this build no longer trusts; see ART.
         root?.let { here ->
-            here.listFiles()
-                ?.filter { it.isDirectory && it.name.startsWith("apple") && it.name != ART }
-                ?.forEach { runCatching { it.deleteRecursively() } }
+            kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.SupervisorJob() + Dispatchers.IO).launch {
+                here.listFiles()
+                    ?.filter { it.isDirectory && it.name.startsWith("apple") && it.name != ART }
+                    ?.forEach { runCatching { it.deleteRecursively() } }
+            }
         }
     }
 
@@ -164,7 +167,12 @@ object DownloadExtras {
             val file = singleFileOf(variant, media) ?: return@runCatching null
             val kept = keep(file, "video") ?: return@runCatching null
             target.parentFile?.mkdirs()
-            if (kept.renameTo(target)) target else null
+            if (kept.renameTo(target)) {
+                target
+            } else {
+                kept.delete()
+                null
+            }
         }.getOrNull()
     }
 
@@ -266,8 +274,13 @@ object DownloadExtras {
      * on the track would store one album's art a dozen times.
      */
     fun fileOf(url: String, kind: String): File? =
-        if (kind == "art") artCache.computeIfAbsent(url) { Kept(look(kind, it)) }.value
-        else look(kind, url)
+        if (kind == "art") {
+            synchronized(artCache) {
+                artCache.get(url) ?: Kept(look(kind, url)).also { artCache.put(url, it) }
+            }.value
+        } else {
+            look(kind, url)
+        }
 
     private fun look(kind: String, key: String): File? {
         val file = fileFor(kind, key) ?: return null
@@ -296,10 +309,10 @@ object DownloadExtras {
      */
     private class Kept(val value: File?)
 
-    private val artCache = java.util.concurrent.ConcurrentHashMap<String, Kept>()
+    private val artCache = android.util.LruCache<String, Kept>(1024)
 
     /** Called whenever a cover appears or goes, so the answers stay true. */
-    private fun forgetArtAnswers() = artCache.clear()
+    private fun forgetArtAnswers() = synchronized(artCache) { artCache.evictAll() }
 
     private var customHttpClient: okhttp3.OkHttpClient? = null
 
@@ -336,58 +349,73 @@ object DownloadExtras {
         val file = fileFor(kind, url) ?: return@withContext null
         if (file.exists() && file.length() > 0) return@withContext file
 
+        var part: File? = null
         runCatching {
             file.parentFile?.mkdirs()
-            // Through a part file, so an interrupted fetch never leaves
-            // something half-written where a reader would take it for whole.
-            val part = File(file.parentFile, "${file.name}.part")
+            // Through a unique temp file, so concurrent fetches for the same URL
+            // never overwrite each other's .part file.
+            part = File.createTempFile("extra-", ".part", file.parentFile)
+            val tmpFile = part!!
             val request = okhttp3.Request.Builder().url(url).build()
             httpClient.newCall(request).execute().use { response ->
-                if (!response.isSuccessful) return@runCatching null
-                val body = response.body ?: return@runCatching null
+                if (!response.isSuccessful) {
+                    tmpFile.delete()
+                    return@runCatching null
+                }
+                val body = response.body ?: run {
+                    tmpFile.delete()
+                    return@runCatching null
+                }
 
                 if (kind == "art") {
-                    // Decode → scale → WebP-compress in memory, then write once.
-                    //
-                    // Reading the full body into a ByteArray costs one allocation
-                    // of ~150 KB; the alternative (streaming into BitmapFactory)
-                    // requires two passes over the stream, which OkHttp does not
-                    // support without buffering it anyway.
+                    // Decode (with inSampleSize bound) → scale → WebP-compress in memory, then write once.
                     val bytes = body.bytes()
-                    val opts = BitmapFactory.Options().apply { inJustDecodeBounds = false }
+                    val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+                    BitmapFactory.decodeByteArray(bytes, 0, bytes.size, bounds)
+                    var sample = 1
+                    val longest = maxOf(bounds.outWidth, bounds.outHeight)
+                    while (longest / (sample * 2) >= MAX_ART_PX) sample *= 2
+                    val opts = BitmapFactory.Options().apply { inSampleSize = sample }
                     val raw = BitmapFactory.decodeByteArray(bytes, 0, bytes.size, opts)
-                        ?: return@runCatching null  // unreadable image
-
-                    val scaled = scaleBitmapDown(raw, MAX_ART_PX)
-                    // raw and scaled may be the same object when no scaling was needed.
-                    if (scaled !== raw) raw.recycle()
-
-                    part.outputStream().use { out ->
-                        @Suppress("DEPRECATION") // WEBP is fine on API 26+; WEBP_LOSSY needs API 30
-                        val format = if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.R) {
-                            Bitmap.CompressFormat.WEBP_LOSSY
-                        } else {
-                            Bitmap.CompressFormat.WEBP
+                        ?: run {
+                            tmpFile.delete()
+                            return@runCatching null
                         }
-                        scaled.compress(format, ART_WEBP_QUALITY, out)
+                    var scaled: Bitmap? = null
+                    try {
+                        scaled = scaleBitmapDown(raw, MAX_ART_PX)
+                        tmpFile.outputStream().use { out ->
+                            @Suppress("DEPRECATION") // WEBP is fine on API 26+; WEBP_LOSSY needs API 30
+                            val format = if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.R) {
+                                Bitmap.CompressFormat.WEBP_LOSSY
+                            } else {
+                                Bitmap.CompressFormat.WEBP
+                            }
+                            scaled.compress(format, ART_WEBP_QUALITY, out)
+                        }
+                    } finally {
+                        if (scaled != null && scaled !== raw) scaled.recycle()
+                        raw.recycle()
                     }
-                    scaled.recycle()
                 } else {
                     // Videos and other binary files: stream directly with a
                     // 32 KB buffer so large Canvas clips don't sit in memory.
-                    part.outputStream().buffered(32 * 1024).use { output ->
+                    tmpFile.outputStream().buffered(32 * 1024).use { output ->
                         body.byteStream().buffered(32 * 1024).use { input ->
                             input.copyTo(output)
                         }
                     }
                 }
             }
-            if (!part.renameTo(file)) {
-                part.delete()
+            if (!tmpFile.renameTo(file)) {
+                tmpFile.delete()
+                if (file.exists() && file.length() > 0) return@runCatching file
                 return@runCatching null
             }
             if (kind == "art") forgetArtAnswers()
             file
+        }.onFailure {
+            part?.delete()
         }.getOrNull()
     }
 
@@ -539,18 +567,24 @@ object DownloadExtras {
             }
         }
 
-        // Read before the Canvas answers are pruned: a video is named after the
-        // URL inside the answer that points at it, so the answers are the only
-        // way to know which videos are still wanted.
-        val keepVideo = trackUris.flatMapTo(mutableSetOf()) { uri ->
-            val url = recall("canvas", uri)
+        // Read before the Canvas and art answers are pruned: Canvas videos and
+        // Apple moving covers both live in "video" named after the URL inside
+        // their metadata answers.
+        val keepVideo = mutableSetOf<String>()
+        trackUris.forEach { uri ->
+            val canvasUrl = recall("canvas", uri)
                 ?.let { raw -> runCatching { JSONObject(raw).optString("url") }.getOrNull() }
                 ?.takeIf { it.isNotBlank() }
-            if (url != null) {
-                look("video", url)
-                listOfNotNull(fileFor("video", url)?.name, oldFileFor("video", url)?.name)
-            } else {
-                emptyList()
+            if (canvasUrl != null) {
+                look("video", canvasUrl)
+                fileFor("video", canvasUrl)?.let { keepVideo += it.name }
+                oldFileFor("video", canvasUrl)?.let { keepVideo += it.name }
+            }
+            val motionUrl = motion(uri)?.takeIf { it.isNotBlank() }
+            if (motionUrl != null) {
+                look("video", motionUrl)
+                fileFor("video", motionUrl)?.let { keepVideo += it.name }
+                oldFileFor("video", motionUrl)?.let { keepVideo += it.name }
             }
         }
 

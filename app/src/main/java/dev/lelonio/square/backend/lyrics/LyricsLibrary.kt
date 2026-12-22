@@ -170,7 +170,20 @@ object LyricsLibrary {
      * is already known instead of asking all over again. Kept for the last
      * few songs of the session.
      */
-    private val surveys = android.util.LruCache<String, Map<LyricsSource, kotlinx.coroutines.Deferred<Lyrics?>>>(16)
+    private val surveys = object : android.util.LruCache<String, Map<LyricsSource, kotlinx.coroutines.Deferred<Lyrics?>>>(16) {
+        override fun entryRemoved(
+            evicted: Boolean,
+            key: String,
+            oldValue: Map<LyricsSource, kotlinx.coroutines.Deferred<Lyrics?>>,
+            newValue: Map<LyricsSource, kotlinx.coroutines.Deferred<Lyrics?>>?,
+        ) {
+            if (evicted) {
+                oldValue.values.forEach { deferred ->
+                    if (deferred.isActive) deferred.cancel()
+                }
+            }
+        }
+    }
 
     fun survey(query: LyricsQuery): Map<LyricsSource, kotlinx.coroutines.Deferred<Lyrics?>> = synchronized(surveys) {
         // By the song and the names it was asked by: most sources search by
@@ -252,13 +265,13 @@ object LyricsLibrary {
         }
         val order = sourcesFor(query.uri)
         val preferred = preferredFor(query.uri)
-        val survey = survey(query)
-        // One source to wait for, and its answer is the answer.
+        // One source to wait for: fetch only that source instead of fanning out to all 12.
         if (preferred != null) {
-            val found = survey[preferred]?.let { runCatching { it.await() }.getOrNull() }
+            val found = withTimeoutOrNull(ASK_TIMEOUT_MS) { fetch(preferred, query) }
             found?.let { keep(query.uri, it, chosen = false, title = query.title) }
             return found
         }
+        val survey = survey(query)
         val decided = withTimeoutOrNull(DECIDE_MS) {
             var found: Lyrics? = null
             var settled = false

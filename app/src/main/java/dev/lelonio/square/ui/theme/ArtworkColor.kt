@@ -188,18 +188,16 @@ fun rememberArtworkColor(artworkUrl: String?): State<Color?> {
             return@LaunchedEffect
         }
         val key = canonicalArtworkKey(artworkUrl)
-        cached[key]?.let {
+        cached.get(key)?.let {
             state.value = it
             return@LaunchedEffect
         }
-        state.value = extractDominant(context, artworkUrl)?.also { cached[key] = it }
+        state.value = extractDominant(context, artworkUrl)?.also { cached.put(key, it) }
     }
     return state
 }
 
-private val cached = object : LinkedHashMap<String, Color>(16, 0.75f, true) {
-    override fun removeEldestEntry(eldest: Map.Entry<String, Color>?) = size > 64
-}
+private val cached = android.util.LruCache<String, Color>(64)
 
 /**
  * Works out a cover's colour before anything asks for it.
@@ -213,14 +211,14 @@ private val cached = object : LinkedHashMap<String, Color>(16, 0.75f, true) {
  */
 suspend fun warmArtworkColor(context: Context, url: String) {
     val key = canonicalArtworkKey(url)
-    if (!cached.containsKey(key)) {
-        extractDominant(context, url)?.let { cached[key] = it }
+    if (cached.get(key) == null) {
+        extractDominant(context, url)?.let { cached.put(key, it) }
     }
     // And the foot of it, for the same reason and off the same decode: the
     // player's whole background is that colour, so arriving without it is the
     // screen changing twice.
-    if (!cachedFeet.containsKey(key)) {
-        extractFoot(context, url)?.let { cachedFeet[key] = it }
+    if (cachedFeet.get(key) == null) {
+        extractFoot(context, url)?.let { cachedFeet.put(key, it) }
     }
 }
 
@@ -243,20 +241,18 @@ fun rememberArtworkPalette(artworkUrl: String?): State<List<Color>> {
             return@LaunchedEffect
         }
         val key = canonicalArtworkKey(artworkUrl)
-        cachedPalettes[key]?.let {
+        cachedPalettes.get(key)?.let {
             state.value = it
             return@LaunchedEffect
         }
         val swatches = extractPalette(context, artworkUrl)
-        if (swatches.isNotEmpty()) cachedPalettes[key] = swatches
+        if (swatches.isNotEmpty()) cachedPalettes.put(key, swatches)
         state.value = swatches
     }
     return state
 }
 
-private val cachedPalettes = object : LinkedHashMap<String, List<Color>>(16, 0.75f, true) {
-    override fun removeEldestEntry(eldest: Map.Entry<String, List<Color>>?) = size > 32
-}
+private val cachedPalettes = android.util.LruCache<String, List<Color>>(32)
 
 private suspend fun extractPalette(context: Context, url: String): List<Color> =
     withContext(Dispatchers.IO) {
@@ -348,18 +344,16 @@ fun rememberArtworkFootColor(artworkUrl: String?): State<Color?> {
             return@LaunchedEffect
         }
         val key = canonicalArtworkKey(artworkUrl)
-        cachedFeet[key]?.let {
+        cachedFeet.get(key)?.let {
             state.value = it
             return@LaunchedEffect
         }
-        state.value = extractFoot(context, artworkUrl)?.also { cachedFeet[key] = it }
+        state.value = extractFoot(context, artworkUrl)?.also { cachedFeet.put(key, it) }
     }
     return state
 }
 
-private val cachedFeet = object : LinkedHashMap<String, Color>(16, 0.75f, true) {
-    override fun removeEldestEntry(eldest: Map.Entry<String, Color>?) = size > 64
-}
+private val cachedFeet = android.util.LruCache<String, Color>(64)
 
 /**
  * The ground colour for a picture that is meant to carry on into it.

@@ -82,11 +82,12 @@ fun FullScreenVideo(
     val ratio = rememberVideoRatio(player, attachKey)
 
     var showControls by remember { mutableStateOf(true) }
+    var interactionNonce by remember { androidx.compose.runtime.mutableIntStateOf(0) }
 
     // Out of the way on their own, the way every video player does it. Only
     // while something is playing: paused, the controls are what the listener
     // is looking for.
-    androidx.compose.runtime.LaunchedEffect(showControls, state.isPlaying, positionMs.value / 4000) {
+    androidx.compose.runtime.LaunchedEffect(showControls, state.isPlaying, interactionNonce) {
         if (showControls && state.isPlaying) {
             kotlinx.coroutines.delay(CONTROLS_LINGER_MS)
             showControls = false
@@ -262,7 +263,10 @@ fun FullScreenVideo(
             GlassProgressBar(
                 positionMs = positionMs,
                 durationMs = state.durationMs,
-                onSeek = onSeek,
+                onSeek = {
+                    interactionNonce++
+                    onSeek(it)
+                },
                 accentColor = Color.White,
                 trackColor = Color.White.copy(alpha = 0.28f),
             )

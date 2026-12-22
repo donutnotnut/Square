@@ -45,7 +45,12 @@ class PlaybackService : MediaLibraryService() {
 
     private lateinit var tokens: TokenStore
     private var session: MediaLibrarySession? = null
+    @Volatile
     private var engineStarted = false
+    @Volatile
+    private var engineConnecting = false
+    private val swapMutex = kotlinx.coroutines.sync.Mutex()
+    private var reverbJob: Job? = null
 
     private lateinit var container: dev.lelonio.square.SquareApplication
     private lateinit var browseTree: MediaBrowseTree
@@ -87,13 +92,17 @@ class PlaybackService : MediaLibraryService() {
             player.pause()
             return
         }
-        val was = player.volume
-        repeat(SLEEP_FADE_STEPS) { step ->
-            player.volume = was * (1f - (step + 1f) / SLEEP_FADE_STEPS)
-            kotlinx.coroutines.delay(SLEEP_FADE_MS / SLEEP_FADE_STEPS)
+        val target = player
+        val was = target.volume
+        try {
+            repeat(SLEEP_FADE_STEPS) { step ->
+                target.volume = was * (1f - (step + 1f) / SLEEP_FADE_STEPS)
+                kotlinx.coroutines.delay(SLEEP_FADE_MS / SLEEP_FADE_STEPS)
+            }
+            target.pause()
+        } finally {
+            runCatching { target.volume = was }
         }
-        player.pause()
-        player.volume = was
     }
 
     /**
@@ -134,9 +143,12 @@ class PlaybackService : MediaLibraryService() {
 
     /** Tells Spotify's engine whether to hold the end of the track; see SleepTimer. */
     private suspend fun holdEngineEnd(hold: Boolean) {
-        withContext(Dispatchers.IO) { runCatching { NativeBridge.setHoldEnd(hold) } }
+        withContext(kotlinx.coroutines.NonCancellable + Dispatchers.IO) {
+            runCatching { NativeBridge.setHoldEnd(hold) }
+        }
     }
 
+    @Volatile
     private var autoplayInFlight = false
     private var lastAutoplayTrackUri: String? = null
 
@@ -205,6 +217,14 @@ class PlaybackService : MediaLibraryService() {
         engineChange = null
         overlapJob?.cancel()
         overlapJob = null
+        // If an overlap handover was cancelled before letGoOfParked ran, stop
+        // the parked Spotify player so it does not keep playing over Soloist.
+        parkedSpotify?.let { parked ->
+            if (parked.keepSounding && playerKind != PlayerKind.SPOTIFY) {
+                parked.keepSounding = false
+                runCatching { parked.playWhenReady = false }
+            }
+        }
     }
 
     /**
@@ -299,6 +319,7 @@ class PlaybackService : MediaLibraryService() {
     private fun contextOf(item: androidx.media3.common.MediaItem?): String? =
         item?.mediaMetadata?.extras?.getString(dev.lelonio.square.ui.EXTRA_CONTEXT_URI)
 
+    @Volatile
     private var djInFlight = false
 
     /**
@@ -317,6 +338,7 @@ class PlaybackService : MediaLibraryService() {
             try {
                 val more = dev.lelonio.square.backend.spotify.SpotifyDj.more(this@PlaybackService)
                 withContext(Dispatchers.Main) {
+                    if (playerKind != PlayerKind.SPOTIFY) return@withContext
                     val queued = (0 until player.mediaItemCount).map { player.getMediaItemAt(it).mediaId }.toSet()
                     val fresh = more.filter { it.uri !in queued }
                     dev.lelonio.square.backend.spotify.SpotifyDj.prepare(this@PlaybackService, fresh)
@@ -391,6 +413,8 @@ class PlaybackService : MediaLibraryService() {
                 val stationTrackUris = dev.lelonio.square.data.Catalog.contextTrackUris(stationUri)
                 val catalogTracks = dev.lelonio.square.data.Catalog.tracks(stationTrackUris)
                 withContext(Dispatchers.Main) {
+                    val liveTarget = if (video) parkedSpotify else this@PlaybackService.player
+                    if (liveTarget !== player) return@withContext
                     val currentUris = (0 until player.mediaItemCount)
                         .mapNotNull { player.getMediaItemAt(it).mediaId }
                         .toSet()
@@ -627,7 +651,9 @@ class PlaybackService : MediaLibraryService() {
                         swapPlayer(PlayerKind.SOLOIST, restore = true)
                     } else if (!on && playerKind == PlayerKind.SOLOIST) {
                         swapPlayer(PlayerKind.SPOTIFY, restore = true)
-                        dev.lelonio.square.playback.soloist.SoloistEngine.stop()
+                        withContext(Dispatchers.IO) {
+                            dev.lelonio.square.playback.soloist.SoloistEngine.stop()
+                        }
                     }
                 }
         }
@@ -1492,7 +1518,8 @@ class PlaybackService : MediaLibraryService() {
 
             // Reverb is not part of the Player interface, so it arrives here
             // rather than through the media session.
-            scope.launch {
+            reverbJob?.cancel()
+            reverbJob = scope.launch {
                 AudioEffects.reverb.collect(audioOutput::setReverbAmount)
             }
             built
@@ -1522,7 +1549,18 @@ class PlaybackService : MediaLibraryService() {
 
     /** The swap itself; see [switchBackend] and [ensurePlayerFor]. */
     private suspend fun swapPlayer(kind: PlayerKind, restore: Boolean = true, keepSounding: Boolean = false) {
+        swapMutex.lock()
+        try {
+            swapPlayerLocked(kind, restore, keepSounding)
+        } finally {
+            swapMutex.unlock()
+        }
+    }
+
+    private suspend fun swapPlayerLocked(kind: PlayerKind, restore: Boolean = true, keepSounding: Boolean = false) {
         cancelPendingHandover()
+        // Clear any lyric line from the outgoing session player before releasing it.
+        runCatching { sessionPlayer?.showLine(null) }
         // Only a player with something in it has anything to save, and saving
         // an empty one does not write nothing: it clears the store. At startup
         // the player being swapped away from is the one just built, empty, so
@@ -1542,7 +1580,7 @@ class PlaybackService : MediaLibraryService() {
         // an mp3 left the library unable to answer anything until the listener
         // went back to a Spotify track. It stays up, and the local player takes
         // the speaker for as long as it is in front.
-        if (librespot != null && kind == PlayerKind.YOUTUBE) {
+        if ((librespot != null || parkedSpotify != null) && kind == PlayerKind.YOUTUBE) {
             // Off the main thread, and this is why the switch is a coroutine at
             // all: shutting the native engine down means stopping its threads
             // and closing its session, which took long enough to hang the input
@@ -2011,11 +2049,11 @@ class PlaybackService : MediaLibraryService() {
         // Guards against the repeated ACTION_CONNECT the UI may send: the native
         // side rejects a second start, and that error would look like a login
         // failure and clear a perfectly good session.
-        if (engineStarted || !container.spotifySignedIn) return@launch
+        if (engineStarted || engineConnecting || !container.spotifySignedIn) return@launch
         // Nothing to authenticate against while another backend is playing, and
         // starting the engine would take the audio device out from under it.
         val engine = librespot ?: return@launch
-        engineStarted = true
+        engineConnecting = true
 
         // Before the engine plays anything. The player asks this store on every
         // load, and setting it later would leave a window in which a downloaded
@@ -2101,6 +2139,7 @@ class PlaybackService : MediaLibraryService() {
                 }
             }
         }.onFailure { error ->
+            engineConnecting = false
             engineStarted = false
             android.util.Log.e(TAG, "engine start failed: $error", error)
             // Not up at all, which on no data is ordinary: the keeper starts it
@@ -2126,6 +2165,12 @@ class PlaybackService : MediaLibraryService() {
                 ).show()
             }
         }.onSuccess {
+            engineConnecting = false
+            if (librespot !== engine && parkedSpotify !== engine) {
+                runCatching { withContext(Dispatchers.IO) { NativeBridge.shutdown() } }
+                return@launch
+            }
+            engineStarted = true
             // Started is not the same as connected any more. With music on the
             // phone the engine comes up even when the handshake failed, with a
             // player and no session, and the app has to know which of the two
@@ -2378,7 +2423,8 @@ class PlaybackService : MediaLibraryService() {
                         sampledPlayer = player
                         player.addListener(listener)
                     }
-                    val remote = (player as? LibrespotPlayer)?.isRemotePlayback == true
+                    val remote = (player as? LibrespotPlayer)?.isRemotePlayback == true ||
+                        (player as? dev.lelonio.square.playback.soloist.SoloistPlayer)?.isRemotePlayback == true
                     val item = player.currentMediaItem
                     val metadata = item?.mediaMetadata
                     val track = if (!remote && account != null && item != null &&
@@ -2493,8 +2539,8 @@ class PlaybackService : MediaLibraryService() {
         // A video in front of Soloist: what was saved as it came on is Soloist's
         // queue, the one to go back to; the parked engine's would overwrite it
         // with the queue from before Soloist played.
-        if (playerKind == PlayerKind.VIDEO && soloistWanted()) return null
-        val queue = queue.takeIf { playerKind != PlayerKind.SOLOIST && playerKind != PlayerKind.SPOTIFY_WEB }
+        if (playerKind == PlayerKind.VIDEO) return null
+        val queue = queue.takeIf { playerKind == PlayerKind.SPOTIFY }
             ?: return timelineSnapshot()
         if (queue.items.isEmpty()) return emptySnapshot()
 
@@ -2798,16 +2844,32 @@ class PlaybackService : MediaLibraryService() {
             }
         }
         scope.cancel()
+        runCatching { exoOf(player)?.let(exoReverb::release) }
+        runCatching { detachPlayerListeners(player) }
+        val parked = parkedSpotify
+        parkedSpotify = null
+        val hadSpotifyEngine = librespot != null || parked != null || engineStarted
         session?.run {
             player.release()
             release()
         }
         session = null
+        parked?.let {
+            it.parked = false
+            it.keepSounding = false
+            runCatching { it.release() }
+        }
         // Only if there is an engine to stop. Reaching for the Spotify backend
         // here would otherwise build its audio sink just to release it.
-        if (librespot != null) {
-            NativeBridge.shutdown()
-            audioOutput.release()
+        if (hadSpotifyEngine) {
+            runCatching { NativeBridge.shutdown() }
+            runCatching { audioOutput.release() }
+            engineStarted = false
+        }
+        runCatching { HiFi.release() }
+        runCatching { dev.lelonio.square.playback.soloist.SoloistAudio.output.release() }
+        kotlin.concurrent.thread(name = "soloist-shutdown") {
+            runCatching { dev.lelonio.square.playback.soloist.SoloistEngine.stop() }
         }
         super.onDestroy()
     }

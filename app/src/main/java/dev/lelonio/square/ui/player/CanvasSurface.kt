@@ -153,9 +153,19 @@ fun CanvasSurface(
             texture = view.videoSurfaceView as? android.view.TextureView
             view
         },
-        // Nothing here changes with recomposition; the player is swapped by
-        // remember(url) when the track does.
-        update = {},
+        update = { view ->
+            if (view.player !== exoPlayer) {
+                view.player = exoPlayer
+            }
+            val currentTexture = view.videoSurfaceView as? android.view.TextureView
+            if (texture !== currentTexture) {
+                texture = currentTexture
+            }
+        },
+        onRelease = { view ->
+            view.player = null
+            texture = null
+        },
         modifier = modifier,
     )
 }

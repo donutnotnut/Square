@@ -99,14 +99,19 @@ fun GlassPullDownButton(
         }
     }
     if (trigger != null) {
-        androidx.compose.runtime.SideEffect {
-            trigger.film = surfaceColor
-            trigger.iconContent = {
+        val rememberedIconContent: @Composable () -> Unit = remember(icon, label, ink, iconSize, labelStyle, padding) {
+            {
                 Row(
                     Modifier.fillMaxSize().padding(horizontal = padding),
                     horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally),
                     verticalAlignment = Alignment.CenterVertically,
                 ) { Items(Modifier) }
+            }
+        }
+        androidx.compose.runtime.SideEffect {
+            trigger.film = surfaceColor
+            if (trigger.iconContent !== rememberedIconContent) {
+                trigger.iconContent = rememberedIconContent
             }
         }
         androidx.compose.runtime.DisposableEffect(trigger) { onDispose { trigger.iconContent = null } }

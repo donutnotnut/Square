@@ -43,7 +43,7 @@ import com.adamglin.phosphoricons.Regular
 import com.adamglin.phosphoricons.fill.Play
 import com.adamglin.phosphoricons.regular.Plus
 import dev.lelonio.square.ui.glass.backdrop.Backdrop
-import dev.lelonio.square.ui.glass.backdrop.drawBackdrop
+import dev.lelonio.square.ui.glass.backdrop.drawPlainBackdrop
 import dev.lelonio.square.ui.glass.backdrop.effects.blur
 import dev.lelonio.square.R
 import dev.lelonio.square.data.CatalogTrack
@@ -85,11 +85,12 @@ fun BoxScope.SharedTrackCard(
         Box(
             Modifier
                 .fillMaxSize()
-                .drawBackdrop(
+                .drawPlainBackdrop(
                     backdrop = backdrop,
                     shape = { RectangleShape },
-                    effects = { blur(30f.dp.toPx()) },
+                    effects = { blur(30f.dp.toPx() * 0.25f) },
                     onDrawSurface = { drawRect(Color.Black.copy(alpha = 0.52f)) },
+                    backdropScale = 0.25f,
                 )
                 .clickable(interactionSource = null, indication = null, onClick = onDismiss),
         )
@@ -128,7 +129,6 @@ fun BoxScope.SharedTrackCard(
                 Box(
                     Modifier
                         .matchParentSize()
-                        .blur(60.dp)
                         .background(
                             Brush.verticalGradient(
                                 listOf(

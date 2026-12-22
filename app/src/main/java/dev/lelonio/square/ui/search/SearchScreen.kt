@@ -121,7 +121,8 @@ fun SearchScreen(
     // A new search answers a new question, so the page goes back to showing all
     // of the answer rather than staying filtered to what the last one was about.
     val query = state.query
-    remember(query) { kind = Kind.ALL }
+    LaunchedEffect(query) { kind = Kind.ALL }
+    val historySongs = remember(history) { history.mapNotNull { it.track } }
 
     val listState = rememberLazyListState()
 
@@ -213,9 +214,8 @@ fun SearchScreen(
                         // would be: playing the third leaves the two after it to
                         // follow. The rows that are not songs are skipped in
                         // that count rather than played.
-                        val songs = remember(history) { history.mapNotNull { it.track } }
-                        val at = remember(history, entry.uri) {
-                            songs.indexOfFirst { it.uri == entry.uri }.coerceAtLeast(0)
+                        val at = remember(historySongs, entry.uri) {
+                            historySongs.indexOfFirst { it.uri == entry.uri }.coerceAtLeast(0)
                         }
                         SwipeToQueue(
                             onQueue = { onEnqueue(track) },
@@ -227,7 +227,7 @@ fun SearchScreen(
                                 artworkUrl = track.artworkUrl,
                                 highlighted = track.uri == nowPlayingUri,
                                 round = false,
-                                onClick = { onPlayTrack(songs, at) },
+                                onClick = { onPlayTrack(historySongs, at) },
                                 onMenu = { onTrackMenu(track) },
                             )
                         }

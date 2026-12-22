@@ -81,11 +81,12 @@ private val BackdropEffectScope.cornerRadii: FloatArray?
     get() = when (val shape = shape) {
         is AbsoluteRoundedCornerShape -> {
             val size = size
+            val fullSize = androidx.compose.ui.geometry.Size(size.width / contentScale, size.height / contentScale)
             val maxRadius = size.minDimension / 2f
-            val topLeft = shape.topStart.toPx(size, this)
-            val topRight = shape.topEnd.toPx(size, this)
-            val bottomRight = shape.bottomEnd.toPx(size, this)
-            val bottomLeft = shape.bottomStart.toPx(size, this)
+            val topLeft = shape.topStart.toPx(fullSize, this)
+            val topRight = shape.topEnd.toPx(fullSize, this)
+            val bottomRight = shape.bottomEnd.toPx(fullSize, this)
+            val bottomLeft = shape.bottomStart.toPx(fullSize, this)
             floatArrayOf(
                 (topLeft * contentScale).fastCoerceAtMost(maxRadius),
                 (topRight * contentScale).fastCoerceAtMost(maxRadius),
@@ -96,20 +97,21 @@ private val BackdropEffectScope.cornerRadii: FloatArray?
 
         is CornerBasedShape -> {
             val size = size
+            val fullSize = androidx.compose.ui.geometry.Size(size.width / contentScale, size.height / contentScale)
             val maxRadius = size.minDimension / 2f
             val isLtr = layoutDirection == LayoutDirection.Ltr
             val topLeft =
-                if (isLtr) shape.topStart.toPx(size, this)
-                else shape.topEnd.toPx(size, this)
+                if (isLtr) shape.topStart.toPx(fullSize, this)
+                else shape.topEnd.toPx(fullSize, this)
             val topRight =
-                if (isLtr) shape.topEnd.toPx(size, this)
-                else shape.topStart.toPx(size, this)
+                if (isLtr) shape.topEnd.toPx(fullSize, this)
+                else shape.topStart.toPx(fullSize, this)
             val bottomRight =
-                if (isLtr) shape.bottomEnd.toPx(size, this)
-                else shape.bottomStart.toPx(size, this)
+                if (isLtr) shape.bottomEnd.toPx(fullSize, this)
+                else shape.bottomStart.toPx(fullSize, this)
             val bottomLeft =
-                if (isLtr) shape.bottomStart.toPx(size, this)
-                else shape.bottomEnd.toPx(size, this)
+                if (isLtr) shape.bottomStart.toPx(fullSize, this)
+                else shape.bottomEnd.toPx(fullSize, this)
             floatArrayOf(
                 (topLeft * contentScale).fastCoerceAtMost(maxRadius),
                 (topRight * contentScale).fastCoerceAtMost(maxRadius),

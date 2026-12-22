@@ -48,17 +48,17 @@ internal suspend fun TextureView.copyFrame(width: Int, height: Int): Bitmap? {
             runCatching {
                 PixelCopy.request(surface, bitmap, { result ->
                     surface.release()
-                    if (result == PixelCopy.SUCCESS) {
+                    if (result == PixelCopy.SUCCESS && done.isActive) {
                         done.resume(bitmap)
                     } else {
                         bitmap.recycle()
-                        done.resume(null)
+                        if (done.isActive) done.resume(null)
                     }
                 }, copies)
             }.onFailure {
                 surface.release()
                 bitmap.recycle()
-                done.resume(null)
+                if (done.isActive) done.resume(null)
             }
         }
     }

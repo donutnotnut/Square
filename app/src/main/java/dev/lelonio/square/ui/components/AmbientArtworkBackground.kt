@@ -184,12 +184,14 @@ fun AmbientArtworkBackground(
     // it is until the picture is ready, and then moves both together.
     var held by remember { mutableStateOf(tone) }
     var holding by remember { mutableStateOf(false) }
-    if (!holding && held != tone) held = tone
+    LaunchedEffect(holding, tone) {
+        if (!holding && held != tone) held = tone
+    }
 
     // Eased, and slower than everything else here: the tone is the one thing on
     // screen with no picture in it, so a cut in it reads as the lights being
     // switched rather than as the record changing.
-    val settledTone by animateColorAsState(
+    val settledTone = animateColorAsState(
         targetValue = held,
         animationSpec = tween(durationMillis = TONE_MS),
         label = "ambientTone",
@@ -260,7 +262,7 @@ fun AmbientArtworkBackground(
         remember { mutableStateOf(0f) }
     }
 
-    BoxWithConstraints(modifier.fillMaxSize().background(settledTone)) {
+    BoxWithConstraints(modifier.fillMaxSize().drawBehind { drawRect(settledTone.value) }) {
         if (columns.isNotEmpty()) {
             // Eased one column at a time, and slowly: a field that tracked
             // every cut would strobe, and this is meant to read as the light
@@ -447,11 +449,13 @@ fun AmbientArtworkBackground(
         Box(
             Modifier
                 .fillMaxSize()
-                .background(
-                    Brush.verticalGradient(
-                        *tonalSettle(settleFrom, settleTo, settledTone, toneFloor),
-                    ),
-                ),
+                .drawBehind {
+                    drawRect(
+                        Brush.verticalGradient(
+                            *tonalSettle(settleFrom, settleTo, settledTone.value, toneFloor),
+                        ),
+                    )
+                },
         )
         // Black on both sides of the phone's setting: the player is always
         // dark, and a white wash under its light writing would be working
@@ -599,8 +603,9 @@ private fun AmbientImage(
     scale: ContentScale,
     layer: GraphicsLayerScope.() -> Unit,
 ) {
-    AsyncImage(
-        model = ImageRequest.Builder(LocalContext.current)
+    val context = LocalContext.current
+    val request = remember(context, model, decodePx, blur) {
+        ImageRequest.Builder(context)
             // Offline this is the file on the disk rather than the address it
             // came from; the same resolution the sharp copy uses.
             .data(if (model is String) artSource(model) else model)
@@ -613,7 +618,10 @@ private fun AmbientImage(
             // which knows about both of them. Coil's own also skips itself on a
             // cache hit, so with it on a prefetched cover arrives as a cut.
             .crossfade(false)
-            .build(),
+            .build()
+    }
+    AsyncImage(
+        model = request,
         contentDescription = null,
         // Stretched to the window rather than cropped to it, which is the
         // whole of why this reads as the cover carrying on.

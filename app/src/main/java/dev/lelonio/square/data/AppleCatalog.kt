@@ -54,8 +54,11 @@ object AppleCatalog {
     private val json = Json { ignoreUnknownKeys = true }
 
     /** The token, and the lock that keeps a burst of pages from fetching five. */
+    @Volatile
     private var token: String? = null
     private val tokenLock = Mutex()
+
+    private class Cached(val value: Any?)
 
     /**
      * Artists already looked up, by the name that was asked for.
@@ -64,7 +67,7 @@ object AppleCatalog {
      * otherwise be searched again every time their page is opened, and the
      * answer would be the same every time.
      */
-    private val cache = mutableMapOf<String, Any?>()
+    private val cache = android.util.LruCache<String, Cached>(256)
 
     /**
      * And the same answers on disk, so the second visit costs nothing.
@@ -224,11 +227,11 @@ object AppleCatalog {
         // "artist2": entries kept before the moving portraits were read have
         // none, and would have kept a page still for a month.
         val key = "artist2 $storefront/${name.lowercase()}"
-        synchronized(cache) { if (cache.containsKey(key)) return cache[key] as Artist? }
+        synchronized(cache) { cache.get(key)?.let { return it.value as Artist? } }
 
         remembered(key)?.let { row ->
             val kept = runCatching { json.decodeFromString<Artist>(row) }.getOrNull()
-            synchronized(cache) { cache[key] = kept }
+            synchronized(cache) { cache.put(key, Cached(kept)) }
             return kept
         }
 
@@ -242,7 +245,7 @@ object AppleCatalog {
         )
 
         found?.let { runCatching { remember(key, json.encodeToString(it)) } }
-        if (!failed) synchronized(cache) { cache[key] = found }
+        if (!failed) synchronized(cache) { cache.put(key, Cached(found)) }
         return found
     }
 
@@ -263,7 +266,7 @@ object AppleCatalog {
         // "album2": answers filed before a moving cover counted as a picture
         // chose the edition without one and kept it for a month.
         val key = "album2 $storefront/${artist.lowercase()}/${name.lowercase()}"
-        synchronized(cache) { if (cache.containsKey(key)) return cache[key] as Album? }
+        synchronized(cache) { cache.get(key)?.let { return it.value as Album? } }
 
         remembered(key)?.let { row ->
             // Filed before the editorial pictures were asked for as WebP.
@@ -277,7 +280,7 @@ object AppleCatalog {
                         coverUrl = it.coverUrl?.let(::asWebp),
                     )
                 }
-            synchronized(cache) { cache[key] = kept }
+            synchronized(cache) { cache.put(key, Cached(kept)) }
             return kept
         }
 
@@ -291,7 +294,7 @@ object AppleCatalog {
         )
 
         found?.let { runCatching { remember(key, json.encodeToString(it)) } }
-        if (!failed) synchronized(cache) { cache[key] = found }
+        if (!failed) synchronized(cache) { cache.put(key, Cached(found)) }
         return found
     }
 
@@ -321,20 +324,23 @@ object AppleCatalog {
     ): String? {
         if (name.isBlank()) return null
         val key = "song $storefront/${artist.lowercase()}/${name.lowercase()}/${album.lowercase()}"
-        synchronized(cache) { if (cache.containsKey(key)) return cache[key] as String? }
+        synchronized(cache) { cache.get(key)?.let { return it.value as String? } }
 
         remembered(key)?.let { row ->
             val kept = row.takeIf { it.isNotBlank() }
-            synchronized(cache) { cache[key] = kept }
+            synchronized(cache) { cache.put(key, Cached(kept)) }
             return kept
         }
 
         if (!mayAsk()) return null
 
+        val before = failures.get()
         val found = ask(name) { lookUpSong(name, artist, album, storefront) }
 
         found?.let { runCatching { remember(key, it) } }
-        synchronized(cache) { cache[key] = found }
+        if (found != null || failures.get() == before) {
+            synchronized(cache) { cache.put(key, Cached(found)) }
+        }
         return found
     }
 
@@ -846,6 +852,7 @@ object AppleCatalog {
                 // Rotated, or refused. Either way the one we hold is no use —
                 // including the one on disk, or the next run would start by
                 // being refused again.
+                failures.incrementAndGet()
                 token = null
                 store?.edit()?.remove(KEY_TOKEN)?.remove(KEY_TOKEN_UNTIL)?.apply()
                 return@withContext null

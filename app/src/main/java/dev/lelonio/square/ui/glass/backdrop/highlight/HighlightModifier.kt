@@ -182,7 +182,7 @@ internal class HighlightNode(
             val shader =
                 with(highlight.style) {
                     createShader(
-                        shape = shapeProvider.shape,
+                        shape = shapeProvider.innerShape,
                         runtimeShaderCache = runtimeShaderCache
                     )
                 }

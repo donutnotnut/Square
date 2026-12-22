@@ -37,6 +37,8 @@ private const val ACTION_TOGGLE = "dev.lelonio.square.PIP_TOGGLE"
 class MainActivity : ComponentActivity() {
 
     private var controller by mutableStateOf<MediaController?>(null)
+    private var controllerFuture: com.google.common.util.concurrent.ListenableFuture<MediaController>? = null
+    private var remotePlayJob: kotlinx.coroutines.Job? = null
 
     /**
      * Below Android 13 nothing applies the chosen language for us, so every
@@ -342,28 +344,37 @@ class MainActivity : ComponentActivity() {
         super.onStart()
         val token = SessionToken(this, ComponentName(this, PlaybackService::class.java))
         val future = MediaController.Builder(this, token).buildAsync()
+        controllerFuture = future
         future.addListener(
             {
                 // The activity may already be stopping by the time this lands.
-                controller = runCatching { future.get() }.getOrNull()
+                if (controllerFuture !== future) {
+                    MediaController.releaseFuture(future)
+                    return@addListener
+                }
+                val resolved = runCatching { future.get() }.getOrNull()
+                controller = resolved
                 // The floating window's own button has to say what it does now,
                 // and the system only redraws it when the parameters are set
                 // again.
-                controller?.addListener(object : androidx.media3.common.Player.Listener {
+                resolved?.addListener(object : androidx.media3.common.Player.Listener {
                     override fun onIsPlayingChanged(isPlaying: Boolean) {
                         if (!inPictureInPicture) return
                         runCatching { setPictureInPictureParams(pipParams()) }
                     }
                 })
             },
-            MoreExecutors.directExecutor(),
+            androidx.core.content.ContextCompat.getMainExecutor(this),
         )
     }
 
     override fun onStop() {
         touchRefreshRate.reset()
         runCatching { unregisterReceiver(listenRequest) }
-        controller?.release()
+        remotePlayJob?.cancel()
+        remotePlayJob = null
+        controllerFuture?.let { MediaController.releaseFuture(it) }
+        controllerFuture = null
         controller = null
         super.onStop()
     }
@@ -437,11 +448,13 @@ class MainActivity : ComponentActivity() {
         val remote = dev.lelonio.square.data.RemoteConnect.devices.value
             .firstOrNull { it.active && !it.isThisPhone }
         val streamable = playable.all { it.uri.startsWith("spotify:track:") || it.uri.startsWith("spotify:episode:") }
+        remotePlayJob?.cancel()
+        remotePlayJob = null
         if (remote != null && dev.lelonio.square.data.RemoteConnect.elsewhereActive.value && streamable) {
             val from = (start - REMOTE_BEFORE).coerceAtLeast(0)
             val window = playable.subList(from, minOf(playable.size, start + REMOTE_AFTER)).map { it.uri }
             val source = contextUri?.takeIf { asContext && it.startsWith("spotify:") }
-            lifecycleScope.launch {
+            remotePlayJob = lifecycleScope.launch {
                 val sent = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
                     runCatching {
                         dev.lelonio.square.playback.soloist.SoloistEngine.playListOn(remote.id, window, start - from, positionMs, source)
@@ -451,7 +464,8 @@ class MainActivity : ComponentActivity() {
                     android.util.Log.i("SquareUi", "played on ${remote.name}: ${window.size} songs at ${start - from}")
                 } else {
                     android.util.Log.w("SquareUi", "${remote.name} would not play it; playing here")
-                    playHere(player, playable, start, positionMs, contextUri, asContext, contextLabel, tappedLocal)
+                    val livePlayer = controller ?: return@launch
+                    playHere(livePlayer, playable, start, positionMs, contextUri, asContext, contextLabel, tappedLocal)
                 }
             }
             return

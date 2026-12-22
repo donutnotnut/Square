@@ -228,6 +228,29 @@ fun SettingsScreen(
         pendingReport = file
         saveReport.launch(file.name)
     }
+    val lyricsPrefsStore = remember(context) {
+        (context.applicationContext as dev.lelonio.square.SquareApplication).preferences
+    }
+    val pickLyricsFolderLauncher = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocumentTree()) { tree ->
+        if (tree == null) return@rememberLauncherForActivityResult
+        runCatching {
+            context.contentResolver.takePersistableUriPermission(
+                tree,
+                android.content.Intent.FLAG_GRANT_READ_URI_PERMISSION,
+            )
+        }
+        val oldFolder = lyricsPrefsStore.lyricsFolder.value
+        oldFolder.takeIf { it.isNotBlank() && it != tree.toString() }?.let { old ->
+            runCatching {
+                context.contentResolver.releasePersistableUriPermission(
+                    android.net.Uri.parse(old),
+                    android.content.Intent.FLAG_GRANT_READ_URI_PERMISSION,
+                )
+            }
+        }
+        lyricsPrefsStore.setLyricsFolder(tree.toString())
+    }
+    val askToPickLyricsFolder: () -> Unit = { runCatching { pickLyricsFolderLauncher.launch(null) } }
 
     val updater = remember(context) {
         (context.applicationContext as dev.lelonio.square.SquareApplication).updater
@@ -605,7 +628,7 @@ fun SettingsScreen(
         if (shown == SettingsPage.Playback && "lyrics" in openGroups &&
             android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.TIRAMISU
         ) groupItem("lyrics-folder", Group.LYRICS) {
-            LyricsFolderSection()
+            LyricsFolderSection(askToPickLyricsFolder)
         }
 
         // Spicy Lyrics is asked by Spotify track id, so only on that source.
@@ -2006,31 +2029,12 @@ private fun PreferredLyricsSection(showSpotify: Boolean) {
  * are not audio; before that they are read without asking. See LocalLyrics.
  */
 @Composable
-private fun LyricsFolderSection() {
+private fun LyricsFolderSection(onPickFolder: () -> Unit) {
     val context = LocalContext.current
     val store = remember(context) {
         (context.applicationContext as dev.lelonio.square.SquareApplication).preferences
     }
     val folder by store.lyricsFolder.collectAsStateWithLifecycle()
-    val pick = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocumentTree()) { tree ->
-        if (tree == null) return@rememberLauncherForActivityResult
-        runCatching {
-            context.contentResolver.takePersistableUriPermission(
-                tree,
-                android.content.Intent.FLAG_GRANT_READ_URI_PERMISSION,
-            )
-        }
-        // Let go of the folder this replaces, so the grants do not pile up.
-        folder.takeIf { it.isNotBlank() && it != tree.toString() }?.let { old ->
-            runCatching {
-                context.contentResolver.releasePersistableUriPermission(
-                    android.net.Uri.parse(old),
-                    android.content.Intent.FLAG_GRANT_READ_URI_PERMISSION,
-                )
-            }
-        }
-        store.setLyricsFolder(tree.toString())
-    }
     // "primary:Music" reads as "Music"; the root of a card as its name.
     val name = remember(folder) {
         folder.takeIf { it.isNotBlank() }?.let { uri ->
@@ -2045,7 +2049,8 @@ private fun LyricsFolderSection() {
             name ?: stringResource(R.string.lyrics_folder_choose),
             destructive = false,
             icon = PhosphorIcons.Regular.FolderOpen,
-        ) { runCatching { pick.launch(null) } }
+            onClick = onPickFolder,
+        )
         if (name != null) {
             RowDivider()
             ActionRow(stringResource(R.string.lyrics_folder_forget), destructive = true) {

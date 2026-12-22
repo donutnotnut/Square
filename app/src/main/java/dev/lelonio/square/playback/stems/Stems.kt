@@ -146,7 +146,8 @@ object Stems {
         android.util.Log.i(TAG, "downloading $choice")
         target.parentFile?.mkdirs()
         val part = File(target.parentFile, target.name + ".part")
-        val client = okhttp3.OkHttpClient()
+        val client = (appContext as? dev.lelonio.square.SquareApplication)?.sharedHttpClient
+            ?: okhttp3.OkHttpClient()
         client.newCall(okhttp3.Request.Builder().url(RELEASE + choice.fileName).build()).execute().use { response ->
             check(response.isSuccessful) { "download failed: ${response.code}" }
             val digest = MessageDigest.getInstance("SHA-256")

@@ -305,6 +305,23 @@ class LiquidGlassCapture internal constructor(
 
     internal val shader: android.graphics.RuntimeShader? = LiquidGlassRenderer.groupShader()
     internal val shapeData = FloatArray(LiquidGlassShader.MAX_SHAPES * LiquidGlassShader.SHAPE_STRIDE)
+    private var cachedBlurSigma = Float.NaN
+    private var cachedBlur: android.graphics.RenderEffect? = null
+
+    internal fun cachedBlurEffect(sigmaPx: Float): android.graphics.RenderEffect? {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.S || sigmaPx <= 0.5f) {
+            cachedBlurSigma = sigmaPx
+            cachedBlur = null
+            return null
+        }
+        if (cachedBlurSigma != sigmaPx) {
+            val radius = (sigmaPx - 0.5f) / 0.57735f
+            cachedBlur = android.graphics.RenderEffect
+                .createBlurEffect(radius, radius, android.graphics.Shader.TileMode.MIRROR)
+            cachedBlurSigma = sigmaPx
+        }
+        return cachedBlur
+    }
 
     /** Whether the shader can draw: there is no picture to wait for. */
     val ready: Boolean
@@ -346,7 +363,7 @@ fun Modifier.liquidGlassGroup(
         // then put through the glass. Made again each frame: the effect takes
         // the shader's uniforms as they are when it is made.
         val glass = android.graphics.RenderEffect.createRuntimeShaderEffect(shader, "content")
-        val blur = blurEffect(settings.effectiveBlur * density)?.asAndroidRenderEffect()
+        val blur = capture.cachedBlurEffect(settings.effectiveBlur * density)
         capture.layer.renderEffect = (
             if (blur != null) android.graphics.RenderEffect.createChainEffect(glass, blur) else glass
             ).asComposeRenderEffect()

@@ -123,19 +123,26 @@ object SpotifyWrapped {
     private fun fetch(token: String): ByteArray {
         val connection = URL("https://spclient.wg.spotify.com/watch-feed-view/v1/feed")
             .openConnection() as HttpURLConnection
-        connection.requestMethod = "POST"
-        connection.doOutput = true
-        connection.connectTimeout = 15_000
-        connection.readTimeout = 20_000
-        connection.setRequestProperty("Authorization", "Bearer $token")
-        connection.setRequestProperty("Content-Type", "application/protobuf")
-        connection.setRequestProperty("Accept", "application/protobuf")
-        // The stories are written in the language asked for.
-        connection.setRequestProperty("Accept-Language", Locale.getDefault().toLanguageTag())
-        connection.outputStream.use { it.write(request()) }
-        val code = connection.responseCode
-        if (code != 200) error("HTTP $code")
-        return connection.inputStream.use { it.readBytes() }
+        return try {
+            connection.requestMethod = "POST"
+            connection.doOutput = true
+            connection.connectTimeout = 15_000
+            connection.readTimeout = 20_000
+            connection.setRequestProperty("Authorization", "Bearer $token")
+            connection.setRequestProperty("Content-Type", "application/protobuf")
+            connection.setRequestProperty("Accept", "application/protobuf")
+            // The stories are written in the language asked for.
+            connection.setRequestProperty("Accept-Language", Locale.getDefault().toLanguageTag())
+            connection.outputStream.use { it.write(request()) }
+            val code = connection.responseCode
+            if (code != 200) {
+                runCatching { connection.errorStream?.close() }
+                error("HTTP $code")
+            }
+            connection.inputStream.use { it.readBytes() }
+        } finally {
+            connection.disconnect()
+        }
     }
 
     /**

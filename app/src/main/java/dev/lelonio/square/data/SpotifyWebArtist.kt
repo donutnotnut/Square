@@ -28,10 +28,10 @@ object SpotifyWebArtist {
     private val scriptRegex = Regex("<script[^>]*>(.*?)</script>", RegexOption.DOT_MATCHES_ALL)
 
     /** Session cache to prevent redundant scrapes across multiple callers. */
-    private val sessionCache = ConcurrentHashMap<String, ArtistPage>()
+    private val sessionCache = android.util.LruCache<String, ArtistPage>(32)
 
     fun clearCache() {
-        sessionCache.clear()
+        synchronized(sessionCache) { sessionCache.evictAll() }
     }
 
     suspend fun fetch(
@@ -39,7 +39,7 @@ object SpotifyWebArtist {
         client: OkHttpClient,
         resources: Resources? = null,
     ): ArtistPage? = withContext(Dispatchers.IO) {
-        sessionCache[artistId]?.let { return@withContext it }
+        synchronized(sessionCache) { sessionCache.get(artistId) }?.let { return@withContext it }
 
         val url = "https://open.spotify.com/artist/$artistId"
         val request = Request.Builder()
@@ -60,7 +60,7 @@ object SpotifyWebArtist {
                 val html = response.body?.string() ?: return@withContext null
                 val page = parseHtml(html, artistId, resources)
                 if (page != null) {
-                    sessionCache[artistId] = page
+                    synchronized(sessionCache) { sessionCache.put(artistId, page) }
                 }
                 page
             }

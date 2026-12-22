@@ -438,7 +438,13 @@ fun HomeScreen(
                         // own, or the mask would erase the page behind the list
                         // as well.
                         .pageFade { if (collapse > 0.01f) FADE_FRACTION * collapse else 0f }
-                        .graphicsLayer(compositingStrategy = CompositingStrategy.Offscreen)
+                        .graphicsLayer {
+                            compositingStrategy = if (collapse > 0.01f) {
+                                CompositingStrategy.Offscreen
+                            } else {
+                                CompositingStrategy.Auto
+                            }
+                        }
                         .drawWithContent {
                             drawContent()
                             if (collapse > 0.01f) {
@@ -1442,13 +1448,15 @@ private fun QuickPicks(tracks: List<CatalogTrack>, onPlay: (Int) -> Unit) {
     // was the whole screen with two lines of text at its edges and nothing
     // between them (#180).
     val width = (LocalConfiguration.current.screenWidthDp.dp - 44.dp).coerceAtMost(400.dp)
+    val rowState = rememberLazyListState()
     LazyRow(
+        state = rowState,
         contentPadding = PaddingValues(horizontal = 20.dp),
         horizontalArrangement = Arrangement.spacedBy(12.dp),
-        flingBehavior = rememberSnapFlingBehavior(rememberLazyListState()),
+        flingBehavior = rememberSnapFlingBehavior(rowState),
         modifier = Modifier.padding(top = 14.dp),
     ) {
-        itemsIndexed(columns, key = { _, column -> column.first().uri }) { columnIndex, column ->
+        itemsIndexed(columns, key = { columnIndex, column -> "${column.first().uri}#$columnIndex" }) { columnIndex, column ->
             Column(
                 Modifier.width(width),
                 verticalArrangement = Arrangement.spacedBy(4.dp),

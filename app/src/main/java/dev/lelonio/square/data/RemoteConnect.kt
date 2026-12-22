@@ -21,7 +21,9 @@ import org.json.JSONObject
  */
 object RemoteConnect {
 
+    @Volatile
     private var playingAtOpen: Boolean? = null
+    @Volatile
     internal var resumeHereHandler: ((RemotePlayback) -> Unit)? = null
 
     /** Capture the choice once per foreground opening, before later pauses. */
@@ -30,7 +32,9 @@ object RemoteConnect {
     }
 
     /** This device's own id, read once the engine has a session. */
+    @Volatile
     private var ownId: String = ""
+    @Volatile
     private var sdkId: String? = null
 
     /** The official SDK is another Spotify device, but plays on this phone. */
@@ -191,7 +195,7 @@ object RemoteConnect {
      * answer comes back.
      */
     fun describe(playback: RemotePlayback) {
-        known[playback.uri] = playback
+        synchronized(known) { known.put(playback.uri, playback) }
         if (_playback.value?.uri != playback.uri) return
         _playback.value = playback
     }
@@ -206,12 +210,15 @@ object RemoteConnect {
      * the screen, reading the same flow a moment later, went back to a song
      * with no artist.
      */
-    private val known = mutableMapOf<String, RemotePlayback>()
+    private val known = android.util.LruCache<String, RemotePlayback>(200)
 
     /** What was learned about this track earlier, over what arrived now. */
     private fun RemotePlayback.filled(): RemotePlayback {
-        val upcoming = next.map { track -> knownNext[track.uri]?.let { track.filledFrom(it) } ?: track }
-        val earlier = known[uri] ?: return copy(next = upcoming)
+        val upcoming = next.map { track ->
+            val cached = synchronized(knownNext) { knownNext.get(track.uri) }
+            cached?.let { track.filledFrom(it) } ?: track
+        }
+        val earlier = synchronized(known) { known.get(uri) } ?: return copy(next = upcoming)
         return copy(
             title = title.ifEmpty { earlier.title },
             artist = artist.ifEmpty { earlier.artist },
@@ -222,7 +229,7 @@ object RemoteConnect {
     }
 
     /** The upcoming tracks looked up so far, kept by uri like [known]. */
-    private val knownNext = mutableMapOf<String, RemoteTrack>()
+    private val knownNext = android.util.LruCache<String, RemoteTrack>(KNOWN_LIMIT)
     private const val KNOWN_LIMIT = 500
 
     /**
@@ -230,17 +237,17 @@ object RemoteConnect {
      * playback shown now; see [describe], which does the same for the current one.
      */
     fun describeNext(tracks: List<RemoteTrack>) {
-        // Bounded, like the service's own record of what it asked.
-        if (knownNext.size > KNOWN_LIMIT) knownNext.clear()
-        tracks.forEach { knownNext[it.uri] = it }
+        synchronized(knownNext) {
+            tracks.forEach { knownNext.put(it.uri, it) }
+        }
         val current = _playback.value ?: return
         _playback.value = current.filled()
     }
 
     /** Forgets everything. For a session ending, where none of it is true any more. */
     fun clear() {
-        known.clear()
-        knownNext.clear()
+        synchronized(known) { known.evictAll() }
+        synchronized(knownNext) { knownNext.evictAll() }
         playingAtOpen = null
         sdkId = null
         _elsewhere.value = false

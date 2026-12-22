@@ -445,13 +445,10 @@ fun HeroBackdrop(
             Box(
                 Modifier
                     .fillMaxSize()
-                    .drawWithContent {
+                    .drawWithCache {
                         val ends = imageAspect
                             ?.let { (size.width / it / size.height).coerceIn(0f, 1f) }
                             ?: 1f
-                        // The last two stops collapse onto each other where the
-                        // picture reaches the bottom of its own box, which is a
-                        // hard edge rather than a gradient.
                         val stops = buildList {
                             add(0f to scrim.copy(alpha = 0.20f))
                             add((ends * 0.45f) to Color.Transparent)
@@ -463,7 +460,10 @@ fun HeroBackdrop(
                                 add(1f to scrim.copy(alpha = 0.12f))
                             }
                         }
-                        drawRect(brush = Brush.verticalGradient(*stops.toTypedArray()))
+                        val scrimBrush = Brush.verticalGradient(*stops.toTypedArray())
+                        onDrawBehind {
+                            drawRect(brush = scrimBrush)
+                        }
                     },
             )
         }
@@ -1001,7 +1001,11 @@ private class MotionFrames {
         val width = bitmap.width
         val height = bitmap.height
         val pixels = IntArray(width * height)
-        bitmap.getPixels(pixels, 0, width, 0, 0, width, height)
+        try {
+            bitmap.getPixels(pixels, 0, width, 0, 0, width, height)
+        } finally {
+            bitmap.recycle()
+        }
 
         val kept = blend?.takeIf { blendWidth == width && blendHeight == height }
         val running = kept ?: FloatArray(pixels.size * 3).also {
@@ -1088,14 +1092,18 @@ private class MotionFrames {
  * own size, the lines bend and the squares are gone. Android 12 and later;
  * before that the copies are drawn as they are.
  */
-private fun Modifier.smoothedUp(): Modifier =
+private val SmoothBlurEffect: androidx.compose.ui.graphics.RenderEffect? by lazy {
     if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.S) {
-        graphicsLayer {
-            renderEffect = androidx.compose.ui.graphics.BlurEffect(SMOOTH_PX, SMOOTH_PX, androidx.compose.ui.graphics.TileMode.Clamp)
-        }
+        androidx.compose.ui.graphics.BlurEffect(SMOOTH_PX, SMOOTH_PX, androidx.compose.ui.graphics.TileMode.Clamp)
     } else {
-        this
+        null
     }
+}
+
+private fun Modifier.smoothedUp(): Modifier {
+    val effect = SmoothBlurEffect ?: return this
+    return graphicsLayer { renderEffect = effect }
+}
 
 /** About one and a half of a copy's pixels, as drawn on a phone's screen. */
 private const val SMOOTH_PX = 20f

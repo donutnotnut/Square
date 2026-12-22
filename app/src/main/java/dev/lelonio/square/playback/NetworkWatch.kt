@@ -28,6 +28,8 @@ class NetworkWatch(context: Context, private val scope: CoroutineScope) {
     private val connectivity = context.applicationContext
         .getSystemService(ConnectivityManager::class.java)
 
+    private val stateLock = Any()
+
     /** Held so a connection that returns within the grace period cancels it. */
     private var pending: Job? = null
 
@@ -74,18 +76,12 @@ class NetworkWatch(context: Context, private val scope: CoroutineScope) {
     }
 
     private fun recheck() {
-        // Asked again a moment later, always.
-        //
-        // The callback for the last network going away arrives before the
-        // system stops reporting that network as the active one, so reading it
-        // here answered "still connected" — and since nothing changes after the
-        // last network is gone, no further callback ever came to correct it.
-        // The app stayed online, on a phone with the radios off, for as long as
-        // it was left running.
-        settle?.cancel()
-        settle = scope.launch {
-            delay(SETTLE_MS)
-            evaluate()
+        synchronized(stateLock) {
+            settle?.cancel()
+            settle = scope.launch {
+                delay(SETTLE_MS)
+                evaluate()
+            }
         }
         evaluate()
     }
@@ -101,35 +97,32 @@ class NetworkWatch(context: Context, private val scope: CoroutineScope) {
         // NETWORK_GONE).
         runCatching { dev.lelonio.square.nativecore.NativeBridge.setNetworkGone(!connected) }
         probeIfDoubtful()
-        val returned = connected && lastConnected == false
-        lastConnected = connected
-        // Only when it changes. The system reports every step in signal
-        // strength as a new set of capabilities, so this was a line every second
-        // or two, and it pushed out of the phone's log the very playback lines
-        // a bug report needs.
-        val report = "network is ${if (connected) "up" else "gone"}: ${describe()}"
-        if (report != lastReport) {
-            lastReport = report
-            android.util.Log.i(TAG, report)
+        val returned: Boolean
+        synchronized(stateLock) {
+            returned = connected && lastConnected == false
+            lastConnected = connected
+            val report = "network is ${if (connected) "up" else "gone"}: ${describe()}"
+            if (report != lastReport) {
+                lastReport = report
+                android.util.Log.i(TAG, report)
+            }
+            pending?.cancel()
+            pending = if (!connected) {
+                scope.launch {
+                    delay(GRACE_MS)
+                    android.util.Log.i(TAG, "still gone: going offline")
+                    OfflineMode.setNoSession(true)
+                }
+            } else {
+                null
+            }
         }
-        pending?.cancel()
         if (connected) {
-            // Signal-strength updates do not prove that Spotify's session is
-            // back. Only an actual network return starts a reconnection.
-            // A network is not a session: the keeper reconnects the engine and
-            // ends offline once the engine itself has one. Declaring it back
-            // here was how the library stayed on the downloads after the
-            // signal returned.
             SessionKeeper.networkUp(returned)
             OfflineMode.setSlow(false)
             return
         }
         SessionKeeper.networkGone()
-        pending = scope.launch {
-            delay(GRACE_MS)
-            android.util.Log.i(TAG, "still gone: going offline")
-            OfflineMode.setNoSession(true)
-        }
     }
 
     /** The default network's capabilities: from the callbacks, or asked before the first one. */

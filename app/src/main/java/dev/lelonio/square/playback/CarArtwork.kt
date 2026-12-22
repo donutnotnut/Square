@@ -33,13 +33,14 @@ object CarArtwork {
     private var app: Context? = null
 
     /** Web address to the address handed out, so a cover is worked out once. */
-    private val cars = ConcurrentHashMap<String, Uri>()
+    private val cars = android.util.LruCache<String, Uri>(MAX_COVERS * 2)
 
     /** Key to web address, for the provider and for turning an address back. */
-    private val webs = ConcurrentHashMap<String, String>()
+    private val webs = android.util.LruCache<String, String>(MAX_COVERS * 2)
 
-    /** Keys being fetched now, so two asks for one cover fetch it once. */
-    private val locks = ConcurrentHashMap<String, Any>()
+    /** Fixed lock stripe pool so locks never grow unboundedly. */
+    private val locks = Array(32) { Any() }
+    private val pruneLock = Any()
 
     private val fetcher = Executors.newFixedThreadPool(2) { r ->
         Thread(r, "car-artwork").apply { isDaemon = true }
@@ -61,15 +62,15 @@ object CarArtwork {
         val scheme = uri?.scheme ?: return uri
         if (scheme != "http" && scheme != "https") return uri
         val web = uri.toString()
-        cars[web]?.let { return it }
+        cars.get(web)?.let { return it }
         val key = keyOf(web)
         val car = Uri.Builder()
             .scheme("content")
             .authority(authority(context))
             .appendPath(key)
             .build()
-        webs[key] = web
-        cars[web] = car
+        webs.put(key, web)
+        cars.put(web, car)
         // Fetched now, so the car is answered from disk when it asks.
         fetcher.execute { runCatching { fileFor(key) } }
         return car
@@ -78,7 +79,7 @@ object CarArtwork {
     /** The web address a car address stands for; anything else as it is. */
     fun toWeb(uri: Uri?): Uri? {
         val key = keyIn(uri) ?: return uri
-        return webs[key]?.let(Uri::parse) ?: uri
+        return webs.get(key)?.let(Uri::parse) ?: uri
     }
 
     fun toWeb(text: String?): String? {
@@ -112,12 +113,12 @@ object CarArtwork {
         val file = File(dir, key)
         if (file.length() > 0) return file
 
-        synchronized(locks.getOrPut(key) { Any() }) {
+        synchronized(locks[(key.hashCode() and 0x7fffffff) % locks.size]) {
             if (file.length() > 0) return file
             val note = File(dir, "$key.url")
             // After a restart the map is empty, but the car may still hold an
             // address from before: the note beside the cover says what it was.
-            val web = webs[key]
+            val web = webs.get(key)
                 ?: note.takeIf { it.exists() }?.readText()?.trim()?.takeIf { it.startsWith("http") }
                 ?: return null
             if (!note.exists()) runCatching { note.writeText(web) }
@@ -145,7 +146,7 @@ object CarArtwork {
     }
 
     /** Keeps the folder to the most recent covers; a car shows one at a time. */
-    private fun prune(dir: File) {
+    private fun prune(dir: File) = synchronized(pruneLock) {
         val covers = dir.listFiles { f -> KEY.matches(f.name) } ?: return
         if (covers.size <= MAX_COVERS) return
         covers.sortedBy { it.lastModified() }

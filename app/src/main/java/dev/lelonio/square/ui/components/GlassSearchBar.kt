@@ -129,7 +129,7 @@ fun GlassSearchBar(
 
     // GlassTextField's press: 1.03 over 220 ms, eased out, while a finger is down.
     var pressed by remember { mutableStateOf(false) }
-    val scale by animateFloatAsState(
+    val scale = animateFloatAsState(
         if (pressed) 1.03f else 1f,
         tween(220, easing = EaseOutCubic),
         label = "searchPress",
@@ -142,8 +142,8 @@ fun GlassSearchBar(
                 .weight(1f)
                 .height(height)
                 .graphicsLayer {
-                    scaleX = scale
-                    scaleY = scale
+                    scaleX = scale.value
+                    scaleY = scale.value
                 }
                 .pointerInput(Unit) {
                     awaitEachGesture {

@@ -6,6 +6,8 @@ import androidx.media3.exoplayer.ExoPlayer
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
@@ -36,7 +38,7 @@ class SponsorBlock(
 
     private data class Segment(val startMs: Long, val endMs: Long)
 
-    private val scope = CoroutineScope(Dispatchers.Main.immediate)
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     private var watch: Job? = null
     private var fetch: Job? = null
 
@@ -50,6 +52,13 @@ class SponsorBlock(
     init {
         player.addListener(this)
         load(player.currentMediaItem)
+    }
+
+    fun release() {
+        player.removeListener(this)
+        watch?.cancel()
+        fetch?.cancel()
+        scope.cancel()
     }
 
     override fun onMediaItemTransition(mediaItem: MediaItem?, reason: Int) = load(mediaItem)
@@ -70,7 +79,8 @@ class SponsorBlock(
             return
         }
         fetch = scope.launch {
-            val found = withContext(Dispatchers.IO) { runCatching { ask(id) }.getOrDefault(emptyList()) }
+            val result = withContext(Dispatchers.IO) { runCatching { ask(id) } }
+            val found = result.getOrNull() ?: return@launch
             known[id] = found
             if (videoIdOf(player.currentMediaItem?.mediaId.orEmpty()) == id) {
                 segments = found

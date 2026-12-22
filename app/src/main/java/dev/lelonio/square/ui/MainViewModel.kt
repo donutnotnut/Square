@@ -446,7 +446,10 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                 if (container.spotifySignedIn) withTimeoutOrNull(8000L) { awaitEngine() }
                 _followedReleases.value.albums.ifEmpty {
                     runCatching { followedReleaseRepository.load(false) { _, _ -> }.albums }
-                        .onFailure { android.util.Log.w(TAG, "followed releases unavailable: ${describe(it)}") }
+                        .onFailure {
+                            if (it is kotlinx.coroutines.CancellationException) throw it
+                            android.util.Log.w(TAG, "followed releases unavailable: ${describe(it)}")
+                        }
                         .getOrDefault(emptyList())
                 }.distinctBy { it.uri }.sortedByDescending { it.releaseDate.orEmpty() }
             } else runCatching {
@@ -462,7 +465,10 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                     }
                 }
             }
-                .onFailure { android.util.Log.w(TAG, "new releases unavailable: ${describe(it)}") }
+                .onFailure {
+                    if (it is kotlinx.coroutines.CancellationException) throw it
+                    android.util.Log.w(TAG, "new releases unavailable: ${describe(it)}")
+                }
                 .getOrDefault(emptyList())
                 .distinctBy { it.uri }
                 .sortedByDescending { it.releaseDate.orEmpty() }
@@ -564,7 +570,9 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         if (sourceNewJob?.isActive == true || _sourceNew.value.rows.isNotEmpty()) return
         _sourceNew.value = _sourceNew.value.copy(loading = true)
         sourceNewJob = viewModelScope.launch {
-            val rows = runCatching { container.activeBackend.newRows() }.getOrDefault(emptyList())
+            val rows = runCatching { container.activeBackend.newRows() }
+                .onFailure { if (it is kotlinx.coroutines.CancellationException) throw it }
+                .getOrDefault(emptyList())
             _sourceNew.value = SourceRowsState(rows = rows, loading = false)
         }
     }
@@ -575,7 +583,9 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         if (sourceRadioJob?.isActive == true || _sourceRadio.value.rows.isNotEmpty()) return
         _sourceRadio.value = _sourceRadio.value.copy(loading = true)
         sourceRadioJob = viewModelScope.launch {
-            val rows = runCatching { container.activeBackend.radioRows() }.getOrDefault(emptyList())
+            val rows = runCatching { container.activeBackend.radioRows() }
+                .onFailure { if (it is kotlinx.coroutines.CancellationException) throw it }
+                .getOrDefault(emptyList())
             _sourceRadio.value = SourceRowsState(rows = rows, loading = false)
         }
     }
@@ -897,8 +907,17 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     val devices: StateFlow<DevicesState> = _devices.asStateFlow()
     private var devicesJob: Job? = null
 
+    private val prefetchAsk: (String, String) -> Unit = { uri, name -> prefetchPageTint(uri, name) }
+
     init {
-        dev.lelonio.square.ui.perf.PagePrefetch.ask = { uri, name -> prefetchPageTint(uri, name) }
+        dev.lelonio.square.ui.perf.PagePrefetch.ask = prefetchAsk
+    }
+
+    override fun onCleared() {
+        if (dev.lelonio.square.ui.perf.PagePrefetch.ask === prefetchAsk) {
+            dev.lelonio.square.ui.perf.PagePrefetch.ask = { _, _ -> }
+        }
+        super.onCleared()
     }
 
     init {
@@ -1289,31 +1308,41 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
             }
         }
 
-        // Taken here, from a device playing a list of Square's own (another
-        // phone's Soloist): a context only that phone knows, which Spotify's
-        // transfer cannot carry, and this phone's Soloist was handed an empty
-        // queue. Its songs are started here instead, from the one playing and
-        // where it is.
-        val remote = dev.lelonio.square.data.RemoteConnect.playback.value
-        if (soloistId != null && deviceId == soloistId && remote != null && remote.deviceId != soloistId &&
-            (remote.realContext == null || remote.contextUri.startsWith("spotify:internal:"))
+        // Square's own list on Soloist (a playlist in an order of this app's)
+        // is a context only this phone knows: Spotify answered a transfer of
+        // it with a 500. Handle this BEFORE generic engine transfer so it also
+        // works when the user does not have a custom Web API app configured.
+        val solo = dev.lelonio.square.playback.soloist.SoloistEngine.state.value
+        if (soloistId != null && deviceId != soloistId && solo.song != null &&
+            solo.contextUri?.startsWith("spotify:internal:") == true
         ) {
-            val uris = (listOf(remote.uri) + remote.next.map { it.uri })
+            val uris = (listOf(solo.song.uri) + solo.upcoming.map { it.song.uri })
                 .filter { it.startsWith("spotify:track:") || it.startsWith("spotify:episode:") }
-                .distinct()
                 .take(MOVE_LIST_MAX)
-            if (uris.isNotEmpty()) {
-                android.util.Log.i(TAG, "taking ${remote.deviceName}'s list here: ${uris.size} songs at ${remote.positionMs} ms")
-                val moved = withContext(Dispatchers.IO) {
-                    dev.lelonio.square.playback.soloist.SoloistEngine.playListOn(soloistId, uris, 0, remote.positionMs, null)
-                }
-                if (moved) {
-                    delay(TRANSFER_SETTLE_MS)
-                    refreshDevices()
-                    return
-                }
-                android.util.Log.w(TAG, "list not taken here; trying the transfer")
+            val at = solo.anchor?.let { if (solo.playing) it.now() else it.positionMs } ?: positionMs
+            android.util.Log.i(TAG, "moving Square's list to $deviceId: ${uris.size} songs at $at ms")
+            // Over Connect first, as Soloist itself is sent a list; the Web API
+            // only if the device would not take it.
+            val connect = withContext(Dispatchers.IO) {
+                val source = dev.lelonio.square.playback.soloist.SoloistEngine.listSource
+                // Named after the playlist the songs came from: Square's
+                // own name for its list is refused (400) by a device that
+                // is not this phone. The songs and their order go along.
+                (source != null && dev.lelonio.square.playback.soloist.SoloistEngine.playListOn(deviceId, uris, 0, at, source)) ||
+                    dev.lelonio.square.playback.soloist.SoloistEngine.playListOn(deviceId, uris, 0, at, uris.first())
             }
+            val web = if (connect || !container.webApi.isReady) Result.success(Unit) else
+                runCatching { container.api.playUris(deviceId, dev.lelonio.square.data.PlayUrisRequestDto(uris, positionMs = at)) }
+                    .onFailure { android.util.Log.w(TAG, "list move by the Web API failed: ${chain(it)}") }
+            val moved = connect || (container.webApi.isReady && web.isSuccess)
+            if (moved) {
+                delay(TRANSFER_SETTLE_MS)
+                refreshDevices()
+            } else {
+                android.util.Log.e(TAG, "list move failed")
+                _devices.value = _devices.value.copy(error = describe(web.exceptionOrNull() ?: IllegalStateException()))
+            }
+            return
         }
 
         // The queue is republished as the playlist it came from first, so
@@ -1347,43 +1376,6 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
             if (!container.webApi.isReady) return
             if (tookPlayback(deviceId)) return
             android.util.Log.w(TAG, "engine transfer to $deviceId not taken; trying the Web API")
-        }
-
-        // Square's own list on Soloist (a playlist in an order of this app's)
-        // is a context only this phone knows: Spotify answered a transfer of
-        // it with a 500. Its songs are started on the device instead, from the
-        // one playing and where it is.
-        val solo = dev.lelonio.square.playback.soloist.SoloistEngine.state.value
-        if (soloistId != null && deviceId != soloistId && solo.song != null &&
-            solo.contextUri?.startsWith("spotify:internal:") == true
-        ) {
-            val uris = (listOf(solo.song.uri) + solo.upcoming.map { it.song.uri })
-                .filter { it.startsWith("spotify:track:") || it.startsWith("spotify:episode:") }
-                .take(MOVE_LIST_MAX)
-            val at = solo.anchor?.let { if (solo.playing) it.now() else it.positionMs } ?: positionMs
-            android.util.Log.i(TAG, "moving Square's list to $deviceId: ${uris.size} songs at $at ms")
-            // Over Connect first, as Soloist itself is sent a list; the Web API
-            // only if the device would not take it.
-            val connect = withContext(Dispatchers.IO) {
-                val source = dev.lelonio.square.playback.soloist.SoloistEngine.listSource
-                // Named after the playlist the songs came from: Square's
-                // own name for its list is refused (400) by a device that
-                // is not this phone. The songs and their order go along.
-                (source != null && dev.lelonio.square.playback.soloist.SoloistEngine.playListOn(deviceId, uris, 0, at, source)) ||
-                    dev.lelonio.square.playback.soloist.SoloistEngine.playListOn(deviceId, uris, 0, at, uris.first())
-            }
-            val web = if (connect || !container.webApi.isReady) Result.success(Unit) else
-                runCatching { container.api.playUris(deviceId, dev.lelonio.square.data.PlayUrisRequestDto(uris, positionMs = at)) }
-                    .onFailure { android.util.Log.w(TAG, "list move by the Web API failed: ${chain(it)}") }
-            val moved = connect || (container.webApi.isReady && web.isSuccess)
-            if (moved) {
-                delay(TRANSFER_SETTLE_MS)
-                refreshDevices()
-            } else {
-                android.util.Log.e(TAG, "list move failed")
-                _devices.value = _devices.value.copy(error = describe(web.exceptionOrNull() ?: IllegalStateException()))
-            }
-            return
         }
 
         runCatching { container.api.transferPlayback(TransferRequestDto(listOf(deviceId))) }
@@ -2708,6 +2700,22 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
 
     fun logOut() {
         loginJob?.cancel()
+        inFlight?.cancel()
+        playlistJob?.cancel()
+        feedJob?.cancel()
+        newPageJob?.cancel()
+        followedReleaseJob?.cancel()
+        searchJob?.cancel()
+        searchMoreJob?.cancel()
+        browseJob?.cancel()
+        homeShelvesJob?.cancel()
+        podcastShelvesJob?.cancel()
+        wrappedShelvesJob?.cancel()
+        newEpisodesJob?.cancel()
+        suggestionsJob?.cancel()
+        devicesJob?.cancel()
+        creditsJob?.cancel()
+        likedBatch?.cancel()
         SpotifyOAuth.cancelActiveAuthorization()
         container.tokenStore.clear()
         resetFollowedReleases()
@@ -2722,6 +2730,14 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         container.recentStore.clear()
         listeningSync?.cancel()
         lastListeningSync = 0L
+        newEpisodesAt = 0L
+        meId = null
+        membershipSeeded = false
+        likedListTrusted = false
+        likedAsked.clear()
+        likedPending.clear()
+        coverCache.clear()
+        clearPageHistory()
         viewModelScope.launch { container.listeningStore.clear() }
         container.playlistOrder.clear()
         // Somebody else's library must not be sitting in the cache when the
@@ -2731,6 +2747,17 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         librarySnapshotFile().delete()
         _playlist.value = PlaylistState()
         _feed.value = FeedState()
+        _homeShelves.value = emptyList()
+        _newPage.value = NewPage()
+        _savedAlbums.value = emptyList()
+        _followedArtists.value = emptyList()
+        _savedShows.value = emptyList()
+        _podcastShelves.value = emptyList()
+        _wrappedShelves.value = emptyList()
+        _newEpisodes.value = emptyList()
+        _inPlaylists.value = emptySet()
+        _takenOut.value = emptySet()
+        _devices.value = DevicesState()
         // Signed out of Spotify while playing from somewhere else leaves that
         // source exactly as usable as it was: its library is read again rather
         // than replaced with a screen asking to sign in to Spotify.
@@ -2745,15 +2772,35 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     private fun reload() {
         resetFollowedReleases()
         inFlight?.cancel()
+        playlistJob?.cancel()
         feedJob?.cancel()
+        newPageJob?.cancel()
+        followedReleaseJob?.cancel()
         searchJob?.cancel()
+        searchMoreJob?.cancel()
+        browseJob?.cancel()
+        homeShelvesJob?.cancel()
+        podcastShelvesJob?.cancel()
+        wrappedShelvesJob?.cancel()
+        newEpisodesJob?.cancel()
+        suggestionsJob?.cancel()
+        youtubeHomeJob?.cancel()
+        sourceNewJob?.cancel()
+        sourceRadioJob?.cancel()
+        listeningSync?.cancel()
+        lastListeningSync = 0L
+        newEpisodesAt = 0L
+        clearPageHistory()
         contextCache.clear()
         _playlist.value = PlaylistState()
         _feed.value = FeedState()
+        _homeShelves.value = emptyList()
+        _newPage.value = NewPage()
+        _podcastShelves.value = emptyList()
+        _wrappedShelves.value = emptyList()
+        _newEpisodes.value = emptyList()
         _search.value = SearchState()
         _youtubeHome.value = YouTubeHomeState()
-        sourceNewJob?.cancel()
-        sourceRadioJob?.cancel()
         _sourceNew.value = SourceRowsState()
         _sourceRadio.value = SourceRowsState()
         _state.value = UiState.Loading
@@ -2843,6 +2890,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
             // Both bounded, as Spotify's are: with signal and no data neither
             // answers, and the page waited on them for as long as it was open.
             runCatching { withTimeout(LIBRARY_TIMEOUT_MS) { backend.refreshAuth() } }
+                .onFailure { if (it is kotlinx.coroutines.CancellationException) throw it }
             val name = (backend.authState.value as? BackendAuthState.LoggedIn)?.displayName
             runCatching { withTimeout(LIBRARY_TIMEOUT_MS) { backend.playlists() } }
                 .onSuccess { playlists ->
@@ -2852,6 +2900,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                     )
                 }
                 .onFailure {
+                    if (it is kotlinx.coroutines.CancellationException) throw it
                     android.util.Log.w(TAG, "youtube library unavailable: ${describe(it)}")
                     // Not a failure worth a whole error screen: the library is
                     // the one part that needs an account, and everything else
@@ -3081,8 +3130,10 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         )
             .distinctBy { it.uri }
 
-    /** Covers already looked up, so a second visit to the home page is free. */
-    private val coverCache = mutableMapOf<String, String>()
+    /** Covers already looked up, so a second visit to the home page is free. Bounded LRU. */
+    private val coverCache = object : LinkedHashMap<String, String>(64, 0.75f, true) {
+        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, String>?): Boolean = size > 500
+    }
 
     /**
      * Fills in the covers the rootlist did not carry.
@@ -4205,6 +4256,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         viewModelScope.launch {
             seedMembership()
             if (container.likedStore.isLiked(uri) || likedListTrusted) return@launch
+            if (likedAsked.size > 4_000) likedAsked.clear()
             if (!likedAsked.add(uri)) return@launch
 
             likedPending += uri
@@ -4796,9 +4848,11 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                 kotlinx.coroutines.delay(COUNT_OPENED_AFTER_MS)
             }
             if (!pageOnScreen) return@launch
-            container.playlistOrder.record(playlist.uri)
-            container.widgetPlaylists.record(playlist.uri, playlist.name, playlist.artworkUrl, container.activeBackend.id)
-            dev.lelonio.square.widget.SquareWidget.refresh(getApplication())
+            withContext(Dispatchers.IO) {
+                container.playlistOrder.record(playlist.uri)
+                container.widgetPlaylists.record(playlist.uri, playlist.name, playlist.artworkUrl, container.activeBackend.id)
+                dev.lelonio.square.widget.SquareWidget.refresh(getApplication())
+            }
         }
 
         if (playlist.uri == LocalLibrary.CONTEXT_URI) {
@@ -5294,7 +5348,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                         fetched.forEach { resolvedInMemory[it.uri] = it }
                         publishPlaylist(base.copy(tracks = resolveList(uris), loading = false))
                     }
-                }
+                }.onFailure { if (it is kotlinx.coroutines.CancellationException) throw it }
             }
 
             // Observe downloads flow in real time while this screen is open
@@ -5312,7 +5366,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                         if (fetched.isNotEmpty()) {
                             fetched.forEach { resolvedInMemory[it.uri] = it }
                         }
-                    }
+                    }.onFailure { if (it is kotlinx.coroutines.CancellationException) throw it }
                 }
 
                 publishPlaylist(
@@ -5944,26 +5998,40 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
      */
     private fun coverJpeg(uri: android.net.Uri): ByteArray {
         val resolver = getApplication<android.app.Application>().contentResolver
-        val source = resolver.openInputStream(uri)?.use { android.graphics.BitmapFactory.decodeStream(it) }
+        val bounds = android.graphics.BitmapFactory.Options().apply { inJustDecodeBounds = true }
+        resolver.openInputStream(uri)?.use { android.graphics.BitmapFactory.decodeStream(it, null, bounds) }
+        var sample = 1
+        val minDim = minOf(bounds.outWidth, bounds.outHeight)
+        while (minDim > 0 && minDim / (sample * 2) >= COVER_SIDE) sample *= 2
+        val opts = android.graphics.BitmapFactory.Options().apply { inSampleSize = sample }
+        val source = resolver.openInputStream(uri)?.use { android.graphics.BitmapFactory.decodeStream(it, null, opts) }
             ?: error("cannot read $uri")
-        val side = minOf(source.width, source.height)
-        val square = android.graphics.Bitmap.createBitmap(
-            source, (source.width - side) / 2, (source.height - side) / 2, side, side,
-        )
-        val scaled = if (side > COVER_SIDE) {
-            android.graphics.Bitmap.createScaledBitmap(square, COVER_SIDE, COVER_SIDE, true)
-        } else {
-            square
-        }
-        var quality = 90
-        while (true) {
-            val bytes = java.io.ByteArrayOutputStream().use { out ->
-                scaled.compress(android.graphics.Bitmap.CompressFormat.JPEG, quality, out)
-                out.toByteArray()
+        var square: android.graphics.Bitmap? = null
+        var scaled: android.graphics.Bitmap? = null
+        try {
+            val side = minOf(source.width, source.height)
+            square = android.graphics.Bitmap.createBitmap(
+                source, (source.width - side) / 2, (source.height - side) / 2, side, side,
+            )
+            scaled = if (side > COVER_SIDE) {
+                android.graphics.Bitmap.createScaledBitmap(square, COVER_SIDE, COVER_SIDE, true)
+            } else {
+                square
             }
-            // Base64 is four characters for every three bytes.
-            if (bytes.size * 4 / 3 <= COVER_MAX_BASE64 || quality <= 30) return bytes
-            quality -= 10
+            var quality = 90
+            while (true) {
+                val bytes = java.io.ByteArrayOutputStream().use { out ->
+                    scaled.compress(android.graphics.Bitmap.CompressFormat.JPEG, quality, out)
+                    out.toByteArray()
+                }
+                // Base64 is four characters for every three bytes.
+                if (bytes.size * 4 / 3 <= COVER_MAX_BASE64 || quality <= 30) return bytes
+                quality -= 10
+            }
+        } finally {
+            if (scaled != null && scaled !== square && scaled !== source) scaled.recycle()
+            if (square != null && square !== source) square.recycle()
+            source.recycle()
         }
     }
 
@@ -6657,6 +6725,8 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
      */
     private fun prefetchPageTint(uri: String, name: String) {
         if (dev.lelonio.square.playback.OfflineMode.active.value) return
+        if (pageTints.size > 400) pageTints.clear()
+        if (tintsAsked.size > 1_000) tintsAsked.clear()
         if (pageTints.containsKey(uri) || !tintsAsked.add(uri)) return
         val kind = kindOf(uri)
         if (kind != DetailKind.ALBUM && kind != DetailKind.ARTIST) return

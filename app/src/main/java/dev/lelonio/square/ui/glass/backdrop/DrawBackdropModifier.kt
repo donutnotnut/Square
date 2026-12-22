@@ -280,7 +280,7 @@ private class DrawBackdropElement(
         // lambdas — re-sampled the screen and re-ran saturation/blur/lens.
         val captureChanged =
             node.backdrop !== backdrop ||
-                node.shapeProvider !== shapeProvider ||
+                node.shapeProvider != shapeProvider ||
                 node.effects !== effects ||
                 node.layerBlock !== layerBlock ||
                 node.onDrawBackdrop !== onDrawBackdrop ||
@@ -347,6 +347,9 @@ private class DrawBackdropElement(
         if (onDrawSurface != other.onDrawSurface) return false
         if (onDrawFront != other.onDrawFront) return false
         if (backdropScale != other.backdropScale) return false
+        if (frozen != other.frozen) return false
+        if (heldWhileMoving != other.heldWhileMoving) return false
+        if (loopBucket != other.loopBucket) return false
 
         return true
     }
@@ -362,6 +365,9 @@ private class DrawBackdropElement(
         result = 31 * result + (onDrawSurface?.hashCode() ?: 0)
         result = 31 * result + (onDrawFront?.hashCode() ?: 0)
         result = 31 * result + backdropScale.hashCode()
+        result = 31 * result + frozen.hashCode()
+        result = 31 * result + heldWhileMoving.hashCode()
+        result = 31 * result + (loopBucket?.hashCode() ?: 0)
         return result
     }
 }
@@ -531,17 +537,30 @@ private class DrawBackdropNode(
      */
     private fun scheduleFadeStep() {
         if (fadeStep?.isActive == true || !isAttached) return
-        val handover = handoverLayer ?: return
+        val handover = handoverLayer
         val startedAt = handoverStartedAt
+        val hasStillFade = picture != null && pictureLeftAt != 0L
+        if (handover == null && !hasStillFade) return
         fadeStep = coroutineScope.launch {
             while (true) {
                 androidx.compose.runtime.withFrameNanos { }
-                if (handoverLayer !== handover || handoverStartedAt != startedAt) return@launch
-                val elapsed = (System.nanoTime() - startedAt) / 1_000_000f
-                val fade = (elapsed / handoverMillis).fastCoerceIn(0f, 1f)
-                handover.alpha = 1f - fade
+                val stillActive = picture != null && pictureLeftAt != 0L
+                val handoverActive = handover != null && handoverLayer === handover && handoverStartedAt == startedAt
+                if (!handoverActive && !stillActive) return@launch
+                val nowNs = System.nanoTime()
+                var done = true
+                if (handoverActive) {
+                    val elapsed = (nowNs - startedAt) / 1_000_000f
+                    val fade = (elapsed / handoverMillis).fastCoerceIn(0f, 1f)
+                    handover!!.alpha = 1f - fade
+                    if (fade < 1f) done = false
+                }
+                if (stillActive) {
+                    val stillElapsed = (nowNs - pictureLeftAt) / 1_000_000f
+                    if (stillElapsed < StillHandoverMillis) done = false
+                }
                 invalidateDraw()
-                if (fade >= 1f) return@launch
+                if (done) return@launch
             }
         }
     }
@@ -643,8 +662,15 @@ private class DrawBackdropNode(
             // inside a region declared static THIS generation (backdropStaticRegion),
             // the bump is provably from elsewhere — reuse the capture. Undeclared or
             // partially-covered rects fail safe to the original always-record path.
+            val captureWidth = size.width + (padding * 2f) / scale
+            val captureHeight = size.height + (padding * 2f) / scale
             val versionChangeIsElsewhere = versionChanged && !geometryChanged &&
-                offset != null && isFullyStatic(Rect(offset, recordSize.toSize()))
+                offset != null && isFullyStatic(
+                    Rect(
+                        Offset(offset.x - padding / scale, offset.y - padding / scale),
+                        androidx.compose.ui.geometry.Size(captureWidth, captureHeight),
+                    )
+                )
             // Frozen holds the last capture — but only while this surface is
             // where it was when it took it. A pane that has moved and kept its
             // old recording is reflecting somewhere else on the screen: the mini
@@ -1007,10 +1033,21 @@ private class DrawBackdropNode(
         }
         bakedDirty = true
         bakedSize = IntSize.Zero
+        holdEnd?.cancel()
+        holdEnd = null
+        fadeStep?.cancel()
+        fadeStep = null
         handoverLayer?.let { layer ->
             graphicsContext.releaseGraphicsLayer(layer)
             handoverLayer = null
         }
+        handoverStartedAt = 0L
+        picture = null
+        pictureAsked = false
+        pictureLeftAt = 0L
+        wasHolding = false
+        recordedFromStill = false
+        recordedWhileFrozen = false
         clearLoopPool()
 
         effectScope.reset()

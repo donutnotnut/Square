@@ -170,6 +170,7 @@ class DownloadQueue(
      * Cheap and idempotent: a pump already running is left alone, because it
      * will ask the store again the moment it finishes what it is on.
      */
+    @Synchronized
     fun wake() {
         if (pump?.isActive == true) return
         stoppedForAccount = false
@@ -181,6 +182,7 @@ class DownloadQueue(
         pump = scope.launch { drain() }
     }
 
+    @Synchronized
     fun stop() {
         pump?.cancel()
         pump = null
@@ -281,7 +283,7 @@ class DownloadQueue(
     }
 
     /** Tracks whose extras were attempted this run, successfully or not. */
-    private val extrasTried = mutableSetOf<String>()
+    private val extrasTried = java.util.concurrent.ConcurrentHashMap.newKeySet<String>()
 
     /**
      * Asks for every downloaded song's extras again.
@@ -296,7 +298,7 @@ class DownloadQueue(
         DownloadExtras.forgetAll()
     }
 
-    private val coversTried = mutableSetOf<String>()
+    private val coversTried = java.util.concurrent.ConcurrentHashMap.newKeySet<String>()
 
     /**
      * Catches up the album covers of songs that were downloaded without them.
@@ -542,7 +544,12 @@ class DownloadQueue(
             return Outcome.DONE
         }
 
-        val reason = outcome.exceptionOrNull()?.message.orEmpty()
+        val error = outcome.exceptionOrNull()
+        if (error is kotlinx.coroutines.CancellationException) {
+            store.clearProgress(trackUri)
+            throw error
+        }
+        val reason = error?.message.orEmpty()
         // Not the track's fault either, and not something waiting fixes: see
         // stoppedForAccount. Playback reaching the same verdict counts too, so a
         // queue started after it does not spend minutes finding out again.

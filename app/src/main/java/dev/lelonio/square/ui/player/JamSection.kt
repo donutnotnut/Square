@@ -27,9 +27,15 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.lifecycle.repeatOnLifecycle
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -75,11 +81,16 @@ fun JamSection() {
     val soloist by dev.lelonio.square.playback.soloist.SoloistEngine.enabled(context).collectAsStateWithLifecycle()
 
     // Who is in it changes from other phones: read again every few seconds
-    // while the section is showing.
-    LaunchedEffect(Unit) {
-        while (true) {
-            Jam.refresh()
-            delay(5_000)
+    // while the section is actually visible and the app is foregrounded.
+    val lifecycle = LocalLifecycleOwner.current
+    val playerSettled = LocalPlayerSettled.current
+    LaunchedEffect(lifecycle, playerSettled) {
+        if (!playerSettled) return@LaunchedEffect
+        lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) {
+            while (true) {
+                Jam.refresh()
+                delay(5_000)
+            }
         }
     }
 
@@ -171,11 +182,14 @@ private fun JamNow(
     }
     // The way in for whoever is next to you: a code to point a camera at.
     if (session.ownedByMe) {
-        val qr = remember(session.link) { qrOf(session.link) }
-        if (qr != null) {
+        val qr by produceState<androidx.compose.ui.graphics.ImageBitmap?>(null, session.link) {
+            value = withContext(Dispatchers.Default) { qrOf(session.link) }
+        }
+        val bitmap = qr
+        if (bitmap != null) {
             Box(Modifier.fillMaxWidth().padding(vertical = 8.dp), contentAlignment = Alignment.Center) {
                 Image(
-                    bitmap = qr,
+                    bitmap = bitmap,
                     contentDescription = session.link,
                     modifier = Modifier
                         .size(168.dp)
@@ -313,11 +327,16 @@ fun jamTitle(session: Jam.Session): String =
 private fun qrOf(text: String): androidx.compose.ui.graphics.ImageBitmap? = runCatching {
     val matrix = com.google.zxing.qrcode.QRCodeWriter()
         .encode(text, com.google.zxing.BarcodeFormat.QR_CODE, 512, 512, mapOf(com.google.zxing.EncodeHintType.MARGIN to 0))
-    val bitmap = android.graphics.Bitmap.createBitmap(matrix.width, matrix.height, android.graphics.Bitmap.Config.ARGB_8888)
-    for (y in 0 until matrix.height) {
-        for (x in 0 until matrix.width) {
-            bitmap.setPixel(x, y, if (matrix[x, y]) android.graphics.Color.BLACK else android.graphics.Color.WHITE)
+    val w = matrix.width
+    val h = matrix.height
+    val pixels = IntArray(w * h)
+    for (y in 0 until h) {
+        val rowOffset = y * w
+        for (x in 0 until w) {
+            pixels[rowOffset + x] = if (matrix[x, y]) android.graphics.Color.BLACK else android.graphics.Color.WHITE
         }
     }
+    val bitmap = android.graphics.Bitmap.createBitmap(w, h, android.graphics.Bitmap.Config.ARGB_8888)
+    bitmap.setPixels(pixels, 0, w, 0, 0, w, h)
     bitmap.asImageBitmap()
 }.getOrNull()

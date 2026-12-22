@@ -205,10 +205,14 @@ private fun LightStatusIcons() {
             ?: generateSequence(view.context) { (it as? android.content.ContextWrapper)?.baseContext }
                 .filterIsInstance<android.app.Activity>().firstOrNull()?.window
         val controller = window?.let { androidx.core.view.WindowCompat.getInsetsController(it, view) }
-        val was = controller?.isAppearanceLightStatusBars
+        val wasStatus = controller?.isAppearanceLightStatusBars
+        val wasNav = controller?.isAppearanceLightNavigationBars
         controller?.isAppearanceLightStatusBars = false
         controller?.isAppearanceLightNavigationBars = false
-        onDispose { if (was != null) controller.isAppearanceLightStatusBars = was }
+        onDispose {
+            if (wasStatus != null) controller.isAppearanceLightStatusBars = wasStatus
+            if (wasNav != null) controller.isAppearanceLightNavigationBars = wasNav
+        }
     }
 }
 

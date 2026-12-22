@@ -178,33 +178,13 @@ fun WrappedStories(
                 stories.getOrNull(index + 1)?.background?.let { RiveCache.get(it) }
             }
             Column(Modifier.fillMaxSize().statusBarsPadding().navigationBarsPadding()) {
-                // One bar a story, filling as it plays.
-                Row(
-                    Modifier.fillMaxWidth().padding(start = 12.dp, end = 12.dp, top = 8.dp),
-                    horizontalArrangement = Arrangement.spacedBy(3.dp),
-                ) {
-                    stories.indices.forEach { n ->
-                        val fill = when {
-                            n < index -> 1f
-                            n == index -> progress.value
-                            else -> 0f
-                        }
-                        Box(
-                            Modifier
-                                .weight(1f)
-                                .height(3.dp)
-                                .clip(CircleShape)
-                                .background(Color.White.copy(alpha = 0.25f)),
-                        ) {
-                            Box(
-                                Modifier
-                                    .fillMaxWidth(fill)
-                                    .height(3.dp)
-                                    .background(Color.White),
-                            )
-                        }
-                    }
-                }
+                // One bar a story, filling as it plays. Isolated in its own
+                // composable so progress ticks don't recompose the whole story.
+                StoryProgressBars(
+                    count = stories.size,
+                    current = index,
+                    progress = { progress.value },
+                )
                 Row(
                     Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 10.dp),
                     verticalAlignment = Alignment.CenterVertically,
@@ -243,6 +223,40 @@ fun WrappedStories(
                 story.song?.let { song ->
                     SongPill(song, onPlay = { onPlay(song) })
                 }
+            }
+        }
+    }
+}
+
+@Composable
+private fun StoryProgressBars(
+    count: Int,
+    current: Int,
+    progress: () -> Float,
+) {
+    Row(
+        Modifier.fillMaxWidth().padding(start = 12.dp, end = 12.dp, top = 8.dp),
+        horizontalArrangement = Arrangement.spacedBy(3.dp),
+    ) {
+        for (n in 0 until count) {
+            val fill = when {
+                n < current -> 1f
+                n == current -> progress()
+                else -> 0f
+            }
+            Box(
+                Modifier
+                    .weight(1f)
+                    .height(3.dp)
+                    .clip(CircleShape)
+                    .background(Color.White.copy(alpha = 0.25f)),
+            ) {
+                Box(
+                    Modifier
+                        .fillMaxWidth(fill)
+                        .height(3.dp)
+                        .background(Color.White),
+                )
             }
         }
     }
@@ -509,6 +523,7 @@ internal fun WrappedBackground(
     val shown = remember(animation) { Animatable(0f) }
     LaunchedEffect(loaded) { if (loaded != null) shown.animateTo(1f, tween(500)) }
     val bytes = loaded ?: return
+    val nativeResources = remember { arrayOfNulls<Pair<app.rive.runtime.kotlin.core.File, app.rive.runtime.kotlin.core.FileAssetLoader>>(1) }
     androidx.compose.ui.viewinterop.AndroidView(
         factory = {
             runCatching { app.rive.runtime.kotlin.core.Rive.init(context.applicationContext) }
@@ -549,7 +564,21 @@ internal fun WrappedBackground(
                     },
                     autoplay = true,
                 )
+                nativeResources[0]?.let { (oldFile, oldLoader) ->
+                    runCatching { oldFile.release() }
+                    runCatching { oldLoader.release() }
+                }
+                nativeResources[0] = file to loader
             }.onFailure { android.util.Log.i("SpotifyWrapped", "background not played: ${it.message}") }
+        },
+        onRelease = { view ->
+            runCatching { view.stop() }
+            runCatching { view.reset() }
+            nativeResources[0]?.let { (oldFile, oldLoader) ->
+                runCatching { oldFile.release() }
+                runCatching { oldLoader.release() }
+            }
+            nativeResources[0] = null
         },
         modifier = modifier.graphicsLayer { alpha = shown.value },
     )
@@ -562,19 +591,19 @@ private class RiveBytes(val file: ByteArray, val images: Map<String, ByteArray>)
 
 /** The backgrounds already fetched, by their file's address. */
 private object RiveCache {
-    private val kept = java.util.concurrent.ConcurrentHashMap<String, RiveBytes>()
+    private val kept = android.util.LruCache<String, RiveBytes>(8)
     private val lock = kotlinx.coroutines.sync.Mutex()
 
     suspend fun get(animation: SpotifyWrapped.Animation): RiveBytes? {
-        kept[animation.url]?.let { return it }
+        kept.get(animation.url)?.let { return it }
         return lock.withLockSafe {
-            kept[animation.url] ?: kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+            kept.get(animation.url) ?: kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
                 runCatching {
                     val file = download(animation.url)
                     val images = animation.images.mapValues { (_, url) -> download(url) }
                     RiveBytes(file, images)
                 }.getOrNull()
-            }?.also { kept[animation.url] = it }
+            }?.also { kept.put(animation.url, it) }
         }
     }
 
@@ -589,9 +618,13 @@ private object RiveCache {
 
     private fun download(url: String): ByteArray {
         val connection = java.net.URL(url).openConnection() as java.net.HttpURLConnection
-        connection.connectTimeout = 10_000
-        connection.readTimeout = 15_000
-        return connection.inputStream.use { it.readBytes() }
+        return try {
+            connection.connectTimeout = 10_000
+            connection.readTimeout = 15_000
+            connection.inputStream.use { it.readBytes() }
+        } finally {
+            connection.disconnect()
+        }
     }
 }
 

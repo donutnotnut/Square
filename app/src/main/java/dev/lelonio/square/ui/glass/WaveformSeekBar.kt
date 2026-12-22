@@ -15,10 +15,11 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.withFrameMillis
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.drawWithContent
+import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
@@ -70,42 +71,46 @@ fun ScrollingWaveformSeekBar(
 ) {
     val heights = remember(seed, totalBars) { waveformBars(seed, totalBars) }
     var dragOffset by remember { mutableStateOf<Float?>(null) }
+    val latestProgress by rememberUpdatedState(progress)
+    val latestOnSeek by rememberUpdatedState(onSeek)
+    val latestVisibleBars by rememberUpdatedState(visibleBars)
+    val latestTotalBars by rememberUpdatedState(totalBars)
 
     Canvas(
         modifier = modifier
             // Offscreen layer + DstIn gradient = progressive fade on both sides.
             .graphicsLayer { compositingStrategy = CompositingStrategy.Offscreen }
-            .drawWithContent {
-                drawContent()
-                drawRect(
-                    brush = Brush.horizontalGradient(
-                        0f to Color.Transparent,
-                        edgeFade to Color.Black,
-                        1f - edgeFade to Color.Black,
-                        1f to Color.Transparent,
-                    ),
-                    blendMode = BlendMode.DstIn,
+            .drawWithCache {
+                val maskBrush = Brush.horizontalGradient(
+                    0f to Color.Transparent,
+                    edgeFade to Color.Black,
+                    1f - edgeFade to Color.Black,
+                    1f to Color.Transparent,
                 )
+                onDrawWithContent {
+                    drawContent()
+                    drawRect(brush = maskBrush, blendMode = BlendMode.DstIn)
+                }
             }
             .pointerInput(Unit) {
                 detectTapGestures { o ->
                     val frac = (o.x / size.width).coerceIn(0f, 1f)
-                    val shift = (frac - 0.5f) * visibleBars / totalBars
-                    onSeek(((dragOffset ?: progress()) + shift).coerceIn(0f, 1f))
+                    val shift = (frac - 0.5f) * latestVisibleBars / latestTotalBars
+                    latestOnSeek(((dragOffset ?: latestProgress()) + shift).coerceIn(0f, 1f))
                 }
             }
             .pointerInput(Unit) {
                 detectHorizontalDragGestures(
                     onDragStart = { o ->
                         val frac = (o.x / size.width).coerceIn(0f, 1f)
-                        dragOffset = ((dragOffset ?: progress()) + (frac - 0.5f) * visibleBars / totalBars).coerceIn(0f, 1f)
+                        dragOffset = ((dragOffset ?: latestProgress()) + (frac - 0.5f) * latestVisibleBars / latestTotalBars).coerceIn(0f, 1f)
                     },
-                    onDragEnd = { dragOffset?.let(onSeek); dragOffset = null },
+                    onDragEnd = { dragOffset?.let(latestOnSeek); dragOffset = null },
                     onDragCancel = { dragOffset = null },
                 ) { change, _ ->
                     val delta = -change.previousPosition.x + change.position.x
-                    val shiftPerPx = visibleBars.toFloat() / totalBars / size.width
-                    dragOffset = ((dragOffset ?: progress()) + delta * shiftPerPx).coerceIn(0f, 1f)
+                    val shiftPerPx = latestVisibleBars.toFloat() / latestTotalBars / size.width
+                    dragOffset = ((dragOffset ?: latestProgress()) + delta * shiftPerPx).coerceIn(0f, 1f)
                 }
             }
     ) {

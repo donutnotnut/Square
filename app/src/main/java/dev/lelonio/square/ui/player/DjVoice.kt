@@ -42,29 +42,35 @@ internal fun DjVoice(modifier: Modifier = Modifier, idle: Boolean = false) {
     val colors by SpotifyDj.colors.collectAsStateWithLifecycle()
     val heard by SpotifyDj.level.collectAsStateWithLifecycle()
     val transition = rememberInfiniteTransition(label = "djVoice")
-    val phase by transition.animateFloat(
+    val phase = transition.animateFloat(
         initialValue = 0f,
         targetValue = (2 * PI).toFloat(),
         animationSpec = infiniteRepeatable(tween(9_000, easing = LinearEasing)),
         label = "djDrift",
     )
-    val breath by transition.animateFloat(
+    val breath = transition.animateFloat(
         initialValue = 0f,
         targetValue = (2 * PI).toFloat(),
         animationSpec = infiniteRepeatable(tween(2_400, easing = LinearEasing)),
         label = "djBreath",
     )
     // Quick to rise and slower to fall, as a voice's level is read.
-    val level by animateFloatAsState(
-        targetValue = if (idle) 0.25f + 0.2f * sin(breath) else heard,
+    // Idle breathing is computed directly inside Canvas from breath.value so
+    // DjVoice does not recompose on every frame when idle.
+    val liveLevel = animateFloatAsState(
+        targetValue = if (idle) 0.25f else heard,
         animationSpec = spring(stiffness = Spring.StiffnessMediumLow),
         label = "djLevel",
     )
 
-    val lights = colors.map(::Color)
-    val ground = lights.fold(Color.Black) { dark, light -> lerp(dark, light, 0.12f) }
+    val lights = androidx.compose.runtime.remember(colors) { colors.map(::Color) }
+    val ground = androidx.compose.runtime.remember(lights) {
+        lights.fold(Color.Black) { dark, light -> lerp(dark, light, 0.12f) }
+    }
 
     Canvas(modifier) {
+        val currentPhase = phase.value
+        val currentLevel = if (idle) 0.25f + 0.2f * sin(breath.value) else liveLevel.value
         drawRect(
             Brush.verticalGradient(
                 listOf(lerp(ground, lights[0], 0.25f), ground, lerp(ground, lights[2], 0.2f)),
@@ -72,12 +78,12 @@ internal fun DjVoice(modifier: Modifier = Modifier, idle: Boolean = false) {
         )
         val unit = min(size.width, size.height)
         lights.forEachIndexed { index, light ->
-            val turn = phase + index * 2.1f
+            val turn = currentPhase + index * 2.1f
             val center = Offset(
                 size.width / 2 + cos(turn) * size.width * 0.14f,
                 size.height * (0.3f + 0.2f * index) + sin(turn * 1.3f) * size.height * 0.04f,
             )
-            val radius = unit * (0.42f + 0.06f * sin(turn)) * (0.9f + level * 0.55f)
+            val radius = unit * (0.42f + 0.06f * sin(turn)) * (0.9f + currentLevel * 0.55f)
             drawCircle(
                 Brush.radialGradient(
                     listOf(light.copy(alpha = 0.85f), light.copy(alpha = 0.35f), Color.Transparent),

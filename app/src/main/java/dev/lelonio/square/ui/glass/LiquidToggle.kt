@@ -84,6 +84,8 @@ fun LiquidToggle(
     val density = LocalDensity.current
     val isLtr = LocalLayoutDirection.current == LayoutDirection.Ltr
     val dragWidth = with(density) { 20f.dp.toPx() }
+    val latestSelected by androidx.compose.runtime.rememberUpdatedState(selected)
+    val latestOnSelect by androidx.compose.runtime.rememberUpdatedState(onSelect)
     val animationScope = rememberCoroutineScope()
     var didDrag by remember { mutableStateOf(false) }
     // Whether the finger now down has moved the thumb: a drag is not a tap
@@ -102,7 +104,7 @@ fun LiquidToggle(
             onDragStopped = {
                 if (didDrag) {
                     fraction = if (targetValue >= 0.5f) 1f else 0f
-                    onSelect(fraction == 1f)
+                    latestOnSelect(fraction == 1f)
                     didDrag = false
                 }
                 // A tap is the whole switch's; see below.
@@ -148,8 +150,8 @@ fun LiquidToggle(
                     onPress = { movedThisPress = false },
                     onTap = {
                         if (!movedThisPress) {
-                            fraction = if (selected()) 0f else 1f
-                            onSelect(fraction == 1f)
+                            fraction = if (latestSelected()) 0f else 1f
+                            latestOnSelect(fraction == 1f)
                         }
                     },
                 )
@@ -167,6 +169,41 @@ fun LiquidToggle(
                 .size(64f.dp, 28f.dp)
         )
 
+        val capsuleShape: () -> androidx.compose.ui.graphics.Shape = remember {
+            val capsule = ContinuousCapsule()
+            return@remember { capsule }
+        }
+        val thumbHighlight: (() -> Highlight?)? = remember(dampedDragAnimation) {
+            if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.TIRAMISU) {
+                null
+            } else {
+                {
+                    val progress = dampedDragAnimation.pressProgress
+                    Highlight.Ambient.copy(
+                        width = Highlight.Ambient.width / 1.5f,
+                        blurRadius = Highlight.Ambient.blurRadius / 1.5f,
+                        alpha = progress
+                    )
+                }
+            }
+        }
+        val thumbInnerShadow: (() -> InnerShadow?)? = remember(dampedDragAnimation) {
+            if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.TIRAMISU) {
+                null
+            } else {
+                {
+                    val progress = dampedDragAnimation.pressProgress
+                    InnerShadow(
+                        radius = 4f.dp * progress,
+                        alpha = progress
+                    )
+                }
+            }
+        }
+        val thumbShadow: () -> Shadow? = remember {
+            val s = Shadow(radius = 4f.dp, color = Color.Black.copy(alpha = 0.05f))
+            return@remember { s }
+        }
         Box(
             Modifier
                 .graphicsLayer {
@@ -192,66 +229,51 @@ fun LiquidToggle(
                             }
                         }
                     ),
-                    shape = { ContinuousCapsule() },
-                    effects = {
-                        val progress = dampedDragAnimation.pressProgress
-                        if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.TIRAMISU) {
-                            // LOCAL CHANGE: liquid_glass_widgets' indicator
-                            // glass, coming in with the press; see
-                            // liquidGlassIndicator.
-                            liquidGlassIndicator(progress)
-                        } else {
-                        blur(8f.dp.toPx() * (1f - progress))
-                        lens(
-                            5f.dp.toPx() * progress,
-                            10f.dp.toPx() * progress,
-                            // LOCAL CHANGE: follows the colour-splitting
-                            // switch, as every other pane does (#147).
-                            chromaticAberration = dispersion
-                        )
+                    shape = capsuleShape,
+                    effects = remember(dampedDragAnimation, dispersion) {
+                        {
+                            val progress = dampedDragAnimation.pressProgress
+                            if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.TIRAMISU) {
+                                // LOCAL CHANGE: liquid_glass_widgets' indicator
+                                // glass, coming in with the press; see
+                                // liquidGlassIndicator.
+                                liquidGlassIndicator(progress)
+                            } else {
+                                blur(8f.dp.toPx() * (1f - progress))
+                                lens(
+                                    5f.dp.toPx() * progress,
+                                    10f.dp.toPx() * progress,
+                                    // LOCAL CHANGE: follows the colour-splitting
+                                    // switch, as every other pane does (#147).
+                                    chromaticAberration = dispersion
+                                )
+                            }
                         }
                     },
-                    highlight = {
-                        val progress = dampedDragAnimation.pressProgress
-                        // Upstream's glass lights its own edge.
-                        if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.TIRAMISU) return@drawBackdrop null
-                        Highlight.Ambient.copy(
-                            width = Highlight.Ambient.width / 1.5f,
-                            blurRadius = Highlight.Ambient.blurRadius / 1.5f,
-                            alpha = progress
-                        )
-                    },
-                    shadow = {
-                        Shadow(
-                            radius = 4f.dp,
-                            color = Color.Black.copy(alpha = 0.05f)
-                        )
-                    },
-                    innerShadow = {
-                        val progress = dampedDragAnimation.pressProgress
-                        if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.TIRAMISU) return@drawBackdrop null
-                        InnerShadow(
-                            radius = 4f.dp * progress,
-                            alpha = progress
-                        )
-                    },
-                    layerBlock = {
-                        scaleX = dampedDragAnimation.scaleX
-                        scaleY = dampedDragAnimation.scaleY
-                        val velocity = dampedDragAnimation.velocity / 50f
-                        scaleX /= 1f - (velocity * 0.75f).fastCoerceIn(-0.2f, 0.2f)
-                        scaleY *= 1f - (velocity * 0.25f).fastCoerceIn(-0.2f, 0.2f)
-                    },
-                    onDrawSurface = {
-                        val progress = dampedDragAnimation.pressProgress
-                        // Upstream's resting thumb fades over the first 0.15
-                        // of the press, as its glass comes in.
-                        val resting = if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.TIRAMISU) {
-                            dev.lelonio.square.ui.glass.morph.indicatorRestingAlpha(progress)
-                        } else {
-                            1f - progress
+                    highlight = thumbHighlight,
+                    shadow = thumbShadow,
+                    innerShadow = thumbInnerShadow,
+                    layerBlock = remember(dampedDragAnimation) {
+                        {
+                            scaleX = dampedDragAnimation.scaleX
+                            scaleY = dampedDragAnimation.scaleY
+                            val velocity = dampedDragAnimation.velocity / 50f
+                            scaleX /= 1f - (velocity * 0.75f).fastCoerceIn(-0.2f, 0.2f)
+                            scaleY *= 1f - (velocity * 0.25f).fastCoerceIn(-0.2f, 0.2f)
                         }
-                        drawRect(Color.White.copy(alpha = resting))
+                    },
+                    onDrawSurface = remember(dampedDragAnimation) {
+                        {
+                            val progress = dampedDragAnimation.pressProgress
+                            // Upstream's resting thumb fades over the first 0.15
+                            // of the press, as its glass comes in.
+                            val resting = if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.TIRAMISU) {
+                                dev.lelonio.square.ui.glass.morph.indicatorRestingAlpha(progress)
+                            } else {
+                                1f - progress
+                            }
+                            drawRect(Color.White.copy(alpha = resting))
+                        }
                     }
                 )
                 .size(40f.dp, 24f.dp)

@@ -78,6 +78,7 @@ object SessionKeeper {
     }
 
     /** The network went; no point trying until it is back. */
+    @Synchronized
     fun networkGone() {
         tries?.cancel()
         tries = null
@@ -89,6 +90,7 @@ object SessionKeeper {
      */
     fun sessionMissing() = start("no session")
 
+    @Synchronized
     private fun start(why: String) {
         val scope = scope ?: return
         if (tries?.isActive == true) return

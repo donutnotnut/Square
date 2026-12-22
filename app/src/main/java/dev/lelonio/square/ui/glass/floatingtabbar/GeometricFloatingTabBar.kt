@@ -15,6 +15,8 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.size
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.derivedStateOf
+import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.staticCompositionLocalOf
 import dev.lelonio.square.ui.glass.LocalLiquidBottomTabsSurfaceBackdrop
@@ -81,6 +83,8 @@ internal fun SharedTransitionScope.GeometricFloatingTabBar(
     val ownsSelectedSlot = selected?.key == selectedTabKey
     val sharedScope = this
     val surfaceBackdrop = rememberLayerBackdrop()
+    val clipOutline = remember { Path() }
+    val showSearch by remember(searchMode) { androidx.compose.runtime.derivedStateOf { searchMode || search.value > 0f } }
 
     // This visibility scope only satisfies the existing content contract. It
     // never changes visibility and does not participate in the fold.
@@ -105,10 +109,9 @@ internal fun SharedTransitionScope.GeometricFloatingTabBar(
                     if (p == 0f && search.value == 0f) {
                         contentScope.drawContent()
                     } else {
-                        val outline = Path().apply {
-                            addRoundRect(RoundRect(0f, 0f, width, size.height, CornerRadius(size.height / 2f)))
-                        }
-                        clipPath(outline) { contentScope.drawContent() }
+                        clipOutline.reset()
+                        clipOutline.addRoundRect(RoundRect(0f, 0f, width, size.height, CornerRadius(size.height / 2f)))
+                        clipPath(clipOutline) { contentScope.drawContent() }
                     }
                 }.then(if (isInline || searchMode) Modifier.clearAndSetSemantics {} else Modifier)) {
                     CompositionLocalProvider(
@@ -147,7 +150,7 @@ internal fun SharedTransitionScope.GeometricFloatingTabBar(
                 // 5: search field replaces the magnifier when entering search.
                 Box(Modifier.graphicsLayer { alpha = search.value * (1f - fold.value) }
                     .then(if (!searchMode || isInline) Modifier.clearAndSetSemantics {} else Modifier)) {
-                    if (searchMode || search.value > 0f) {
+                    if (showSearch) {
                         searchBarContent?.invoke(Modifier.fillMaxWidth().height(rowHeight))
                     }
                 }

@@ -10,6 +10,7 @@ import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.stateIn
+import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -250,14 +251,11 @@ class DownloadStore(context: Context) {
      * at all until a download for it exists, so an undownloaded playlist looks
      * exactly as it did before this feature.
      */
-    fun stateOf(trackUri: String): DownloadState = when {
-        _files.value.containsKey(trackUri) -> DownloadState.Done
-        _progress.value.containsKey(trackUri) ->
-            DownloadState.Running(_progress.value.getValue(trackUri))
-        _failures.value.containsKey(trackUri) ->
-            DownloadState.Failed(_failures.value.getValue(trackUri).reason)
-        isWanted(trackUri) && isFetchable(trackUri) -> DownloadState.Queued
-        else -> DownloadState.None
+    fun stateOf(trackUri: String): DownloadState {
+        if (_files.value.containsKey(trackUri)) return DownloadState.Done
+        _progress.value[trackUri]?.let { return DownloadState.Running(it) }
+        _failures.value[trackUri]?.let { return DownloadState.Failed(it.reason) }
+        return if (isWanted(trackUri) && isFetchable(trackUri)) DownloadState.Queued else DownloadState.None
     }
 
     /** Whether any owner still asks for this track. */
@@ -423,11 +421,11 @@ class DownloadStore(context: Context) {
 
     /** Adds one track to the loose collection of singles. */
     suspend fun addSingle(track: CatalogTrack) {
-        val existing = _owners.value[SINGLES].orEmpty()
-        if (existing.contains(track.uri)) return
         writeLock.withLock {
             ensureLoaded()
             val current = _index.value
+            val existing = current.owners[SINGLES].orEmpty()
+            if (existing.contains(track.uri)) return
             publish(
                 current.copy(
                     owners = current.owners + (SINGLES to existing + track.uri),
@@ -440,11 +438,11 @@ class DownloadStore(context: Context) {
     }
 
     suspend fun removeSingle(trackUri: String) {
-        val existing = _owners.value[SINGLES].orEmpty()
-        if (!existing.contains(trackUri)) return
         writeLock.withLock {
             ensureLoaded()
             val current = _index.value
+            val existing = current.owners[SINGLES].orEmpty()
+            if (!existing.contains(trackUri)) return
             publish(current.copy(owners = current.owners + (SINGLES to existing - trackUri)))
             save()
         }
@@ -452,11 +450,11 @@ class DownloadStore(context: Context) {
 
     /** Adds one track to the automatic download of liked songs. */
     suspend fun addLiked(track: CatalogTrack) {
-        val existing = _owners.value[LIKED].orEmpty()
-        if (existing.contains(track.uri)) return
         writeLock.withLock {
             ensureLoaded()
             val current = _index.value
+            val existing = current.owners[LIKED].orEmpty()
+            if (existing.contains(track.uri)) return
             publish(
                 current.copy(
                     owners = current.owners + (LIKED to existing + track.uri),
@@ -470,11 +468,11 @@ class DownloadStore(context: Context) {
 
     /** Removes one track from the automatic download of liked songs. */
     suspend fun removeLiked(trackUri: String) {
-        val existing = _owners.value[LIKED].orEmpty()
-        if (!existing.contains(trackUri)) return
         writeLock.withLock {
             ensureLoaded()
             val current = _index.value
+            val existing = current.owners[LIKED].orEmpty()
+            if (!existing.contains(trackUri)) return
             publish(current.copy(owners = current.owners + (LIKED to existing - trackUri)))
             save()
         }
@@ -503,10 +501,12 @@ class DownloadStore(context: Context) {
     // ---------------------------------------------------- what the queue says
 
     fun onProgress(trackUri: String, fraction: Float) {
-        val current = _progress.value[trackUri]
         val clamped = fraction.coerceIn(0f, 1f)
-        if (current != null && Math.abs(clamped - current) < 0.01f && clamped < 1f) return
-        _progress.value = _progress.value + (trackUri to clamped)
+        _progress.update { map ->
+            val current = map[trackUri]
+            if (current != null && Math.abs(clamped - current) < 0.01f && clamped < 1f) map
+            else map + (trackUri to clamped)
+        }
     }
 
     /**
@@ -515,8 +515,7 @@ class DownloadStore(context: Context) {
      * the engine going, or the queue being told to stop.
      */
     fun clearProgress(trackUri: String) {
-        if (!_progress.value.containsKey(trackUri)) return
-        _progress.value = _progress.value - trackUri
+        _progress.update { map -> if (map.containsKey(trackUri)) map - trackUri else map }
     }
 
     suspend fun onCompleted(trackUri: String, record: FileRecord) {
@@ -529,7 +528,7 @@ class DownloadStore(context: Context) {
                     failures = current.failures - trackUri,
                 ),
             )
-            _progress.value = _progress.value - trackUri
+            _progress.update { it - trackUri }
             save()
         }
     }
@@ -550,7 +549,7 @@ class DownloadStore(context: Context) {
                         ),
                 ),
             )
-            _progress.value = _progress.value - trackUri
+            _progress.update { it - trackUri }
             save()
         }
     }
@@ -599,11 +598,13 @@ class DownloadStore(context: Context) {
             ensureLoaded()
             publish(Index())
             _progress.value = emptyMap()
-            runCatching { root.deleteRecursively() }
-            root.mkdirs()
-            // The extras live under the same root and go with it; this is only
-            // to drop whatever the object is holding on to.
-            dev.lelonio.square.download.DownloadExtras.clear()
+            loadLock.withLock {
+                runCatching { root.deleteRecursively() }
+                root.mkdirs()
+                // The extras live under the same root and go with it; this is only
+                // to drop whatever the object is holding on to.
+                dev.lelonio.square.download.DownloadExtras.clear()
+            }
             save()
         }
     }
@@ -646,9 +647,9 @@ class DownloadStore(context: Context) {
      * second, never reach this — they live only in [progress].
      */
     private fun save() {
-        val snapshot = _index.value
         scope.launch {
             loadLock.withLock {
+                val snapshot = _index.value
                 runCatching {
                     root.mkdirs()
                     val tmp = File(root, "$INDEX_NAME.tmp")

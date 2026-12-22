@@ -144,11 +144,32 @@ class TokenStore(
     /**
      * Forces an immediate token refresh against Spotify's accounts service,
      * bypassing any unexpired cached token. Used on HTTP 401 Unauthorized.
+     *
+     * When [failedToken] is supplied and another caller already rotated the
+     * token while we waited for [refreshLock], returns the newly stored fresh
+     * token instead of performing redundant concurrent rotations.
      */
-    suspend fun forceRefresh(): String = refreshLock.withLock {
+    suspend fun forceRefresh(failedToken: String? = null): String = refreshLock.withLock {
+        if (failedToken != null) {
+            val fresh = currentIfFresh()
+            if (fresh != null && fresh != failedToken) return@withLock fresh
+        }
         val refreshToken = prefs.getString(KEY_REFRESH, null)
             ?: error("not logged in")
-        val tokens = SpotifyOAuth.refresh(refreshToken, clientId())
+        val tokens = try {
+            SpotifyOAuth.refresh(refreshToken, clientId())
+        } catch (e: SpotifyOAuth.SessionExpired) {
+            val current = prefs.getString(KEY_REFRESH, null)
+            if (current != null && current != refreshToken) {
+                return@withLock currentIfFresh()
+                    ?: SpotifyOAuth.refresh(current, clientId())
+                        .also(::save)
+                        .accessToken
+            }
+            clear()
+            _sessionLost.tryEmit(Unit)
+            throw e
+        }
         save(tokens)
         tokens.accessToken
     }

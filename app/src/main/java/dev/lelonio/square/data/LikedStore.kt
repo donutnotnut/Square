@@ -7,6 +7,7 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -33,11 +34,13 @@ class LikedStore(context: Context) {
 
     fun seed(uris: Collection<String>) {
         if (uris.isEmpty()) return
-        val updated = _liked.value + uris
-        if (updated.size != _liked.value.size) {
-            _liked.value = updated
-            save(updated)
+        var changed = false
+        _liked.update { current ->
+            val updated = current + uris
+            changed = updated.size != current.size
+            updated
         }
+        if (changed) save()
     }
 
     /**
@@ -46,40 +49,61 @@ class LikedStore(context: Context) {
      * Unlike [seed] this also takes back a heart removed somewhere else.
      */
     fun replaceSource(prefix: String, uris: Collection<String>) {
-        val updated = _liked.value.filterNot { it.startsWith(prefix) }.toSet() + uris.filter { it.startsWith(prefix) }
-        if (updated != _liked.value) {
-            _liked.value = updated
-            save(updated)
+        var changed = false
+        _liked.update { current ->
+            val updated = current.filterNot { it.startsWith(prefix) }.toSet() + uris.filter { it.startsWith(prefix) }
+            changed = updated != current
+            updated
         }
+        if (changed) save()
     }
 
     fun add(uri: String) {
-        if (uri in _liked.value) return
-        val updated = _liked.value + uri
-        _liked.value = updated
-        save(updated)
+        var changed = false
+        _liked.update { current ->
+            if (uri in current) current
+            else {
+                changed = true
+                current + uri
+            }
+        }
+        if (changed) save()
     }
 
     fun remove(uri: String) {
-        if (uri !in _liked.value) return
-        val updated = _liked.value - uri
-        _liked.value = updated
-        save(updated)
+        var changed = false
+        _liked.update { current ->
+            if (uri !in current) current
+            else {
+                changed = true
+                current - uri
+            }
+        }
+        if (changed) save()
     }
 
     fun toggle(uri: String): Boolean {
-        val nowLiked = uri !in _liked.value
-        if (nowLiked) add(uri) else remove(uri)
+        var nowLiked = false
+        _liked.update { current ->
+            if (uri in current) {
+                nowLiked = false
+                current - uri
+            } else {
+                nowLiked = true
+                current + uri
+            }
+        }
+        save()
         return nowLiked
     }
 
     private fun load(): Set<String> =
         prefs.getStringSet(KEY_LIKED, null)?.toSet() ?: emptySet()
 
-    private fun save(tracks: Set<String>) {
-        val snapshot = tracks.toSet()
+    private fun save() {
         scope.launch {
             saveLock.withLock {
+                val snapshot = _liked.value.toSet()
                 prefs.edit().putStringSet(KEY_LIKED, snapshot).apply()
             }
         }

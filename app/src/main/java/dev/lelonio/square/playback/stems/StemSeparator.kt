@@ -245,8 +245,12 @@ internal class StemSeparator(private val net: VocalNet) {
 
             // The model's input: frames block*CORE - CONTEXT until + BLOCK.
             java.util.Arrays.fill(tensorData, 0f)
+            var stale = false
             synchronized(lock) {
-                if (gen != generation) return@synchronized
+                if (gen != generation) {
+                    stale = true
+                    return@synchronized
+                }
                 spectra.addAll(fresh)
                 framesDone = firstNew + fresh.size
                 val first = block * CORE - CONTEXT
@@ -256,6 +260,7 @@ internal class StemSeparator(private val net: VocalNet) {
                     System.arraycopy(spectra[j - frameBase], 0, tensorData, t * 4 * DIM_F, 4 * DIM_F)
                 }
             }
+            if (stale) continue
             val began = android.os.SystemClock.elapsedRealtime()
             val result = net.vocals(tensorData)
             val took = android.os.SystemClock.elapsedRealtime() - began

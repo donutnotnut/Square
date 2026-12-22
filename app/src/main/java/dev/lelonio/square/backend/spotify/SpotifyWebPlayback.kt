@@ -92,31 +92,7 @@ object SpotifyWebPlayback {
                 Resolver(),
             ),
         ).setDrmSessionManagerProvider { drm }
-        // Temporary: the decoded signal's peak, every second, to see when it goes to zero.
-        val meter = object : androidx.media3.exoplayer.audio.TeeAudioProcessor.AudioBufferSink {
-            @Volatile var peak = 0
-            override fun flush(sampleRateHz: Int, channelCount: Int, encoding: Int) {
-                android.util.Log.i(TAG, "pcm $sampleRateHz Hz $channelCount ch enc $encoding")
-            }
-            override fun handleBuffer(buffer: java.nio.ByteBuffer) {
-                val shorts = buffer.duplicate().order(java.nio.ByteOrder.nativeOrder()).asShortBuffer()
-                var p = peak
-                while (shorts.hasRemaining()) { val v = kotlin.math.abs(shorts.get().toInt()); if (v > p) p = v }
-                peak = p
-            }
-        }
-        val metered = object : androidx.media3.exoplayer.DefaultRenderersFactory(context) {
-            override fun buildAudioSink(c: Context, f: Boolean, p: Boolean) =
-                androidx.media3.exoplayer.audio.DefaultAudioSink.Builder(c)
-                    .setAudioProcessors(
-                        arrayOf(
-                            androidx.media3.exoplayer.audio.TeeAudioProcessor(meter),
-                            dev.lelonio.square.playback.EqualizerAudioProcessor(),
-                        ),
-                    )
-                    .build()
-        }
-        val exo = ExoPlayer.Builder(context, metered)
+        val exo = ExoPlayer.Builder(context, renderers)
             .setLooper(looper)
             .setMediaSourceFactory(sources)
             .setHandleAudioBecomingNoisy(true)
@@ -128,36 +104,6 @@ object SpotifyWebPlayback {
                 /* handleAudioFocus = */ true,
             )
             .build()
-        // Temporary: what the DRM and the decoder do, while this is being made to work.
-        exo.addAnalyticsListener(object : androidx.media3.exoplayer.analytics.AnalyticsListener {
-            override fun onDrmKeysLoaded(eventTime: androidx.media3.exoplayer.analytics.AnalyticsListener.EventTime) {
-                android.util.Log.i(TAG, "keys loaded")
-            }
-            override fun onDrmSessionAcquired(eventTime: androidx.media3.exoplayer.analytics.AnalyticsListener.EventTime, state: Int) {
-                android.util.Log.i(TAG, "drm session acquired, state $state")
-            }
-            override fun onDrmSessionManagerError(eventTime: androidx.media3.exoplayer.analytics.AnalyticsListener.EventTime, error: Exception) {
-                android.util.Log.w(TAG, "drm error", error)
-            }
-            override fun onAudioCodecError(eventTime: androidx.media3.exoplayer.analytics.AnalyticsListener.EventTime, audioCodecError: Exception) {
-                android.util.Log.w(TAG, "codec error", audioCodecError)
-            }
-            override fun onAudioDecoderInitialized(eventTime: androidx.media3.exoplayer.analytics.AnalyticsListener.EventTime, decoderName: String, initializedTimestampMs: Long, initializationDurationMs: Long) {
-                android.util.Log.i(TAG, "decoder $decoderName")
-            }
-            override fun onPlayerError(eventTime: androidx.media3.exoplayer.analytics.AnalyticsListener.EventTime, error: androidx.media3.common.PlaybackException) {
-                android.util.Log.w(TAG, "player error ${error.errorCodeName}", error)
-            }
-        })
-        val tick = android.os.Handler(looper)
-        tick.post(object : Runnable {
-            override fun run() {
-                if (exo.isPlaying) android.util.Log.i(TAG, "t pos=${exo.currentPosition} peak=${meter.peak}")
-                meter.peak = 0
-                tick.postDelayed(this, 1_000)
-            }
-        })
-        exo.volume = 0f
         return StartThenSeek(exo)
     }
 
@@ -253,7 +199,7 @@ object SpotifyWebPlayback {
 
         /** Puts the sound back whatever happened to the seek it was lowered for. */
         private val unmute = Runnable {
-            android.util.Log.i(TAG, "unmute skipped while measuring")
+            exo.volume = 1f
         }
 
         init {
@@ -321,6 +267,11 @@ object SpotifyWebPlayback {
         }
 
         override fun seekTo(positionMs: Long) = seekTo(currentMediaItemIndex, positionMs)
+
+        override fun release() {
+            handler.removeCallbacksAndMessages(null)
+            super.release()
+        }
     }
 
     private const val CDN_TTL_MS = 30 * 60 * 1000L

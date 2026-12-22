@@ -1,5 +1,6 @@
 package dev.lelonio.square.backend.youtube
 
+import kotlinx.coroutines.cancel
 import kotlinx.coroutines.flow.drop
 import androidx.media3.common.Player
 import kotlinx.coroutines.CoroutineScope
@@ -77,6 +78,8 @@ object YouTubePlayerFactory {
             .build()
 
         return buildPlayer(true, mainSlot).let { exo ->
+                val playerScope = CoroutineScope(SupervisorJob() + android.os.Handler(host.looper).asCoroutineDispatcher())
+                val recoveryHandler = android.os.Handler(exo.applicationLooper)
                 exo.addAnalyticsListener(Diagnostics)
                 // A song YouTube plays only to an account, with none signed in:
                 // said, and passed over, rather than left at --:-- with no word
@@ -92,7 +95,7 @@ object YouTubePlayerFactory {
                             causes.any { it is SignedInStreams.Refused } ->
                                 dev.lelonio.square.R.string.youtube_signed_in_unplayable
                             else -> {
-                                recover(exo, error)
+                                recover(exo, recoveryHandler, error)
                                 return
                             }
                         }
@@ -137,7 +140,7 @@ object YouTubePlayerFactory {
                 // its sources were made in the old one, and the next song
                 // came as sound alone under the last frame of the video. Only
                 // the ones whose mode changed are made again; see ModeBound.
-                CoroutineScope(SupervisorJob() + android.os.Handler(host.looper).asCoroutineDispatcher()).launch {
+                playerScope.launch {
                     YouTubeVideoMode.enabled.drop(1).collect {
                         val from = exo.currentMediaItemIndex + 1
                         val until = exo.mediaItemCount
@@ -148,17 +151,26 @@ object YouTubePlayerFactory {
                 }
                 // Each song found for a video in the queue renames its entry, so
                 // the player shows what it plays; see SongCounterparts.
-                CoroutineScope(SupervisorJob() + android.os.Handler(host.looper).asCoroutineDispatcher()).launch {
+                playerScope.launch {
                     SongCounterparts.resolved.collect { (video, song) ->
                         if (SongCounterparts.wanted(video)) retitle(exo, video, song)
                     }
                 }
                 // The talking and the sketches around a music video; see SponsorBlock.
-                SponsorBlock(exo) { preferences?.sponsorBlock?.value ?: true }
+                val sponsorBlock = SponsorBlock(exo) { preferences?.sponsorBlock?.value ?: true }
                 // Every change of song the listener asks for goes through the
                 // fade; see SkipFadePlayer.
                 mixer.skipFadeMs = { preferences?.skipFadeMs() ?: 0 }
-                SkipFadePlayer(exo, fades) { preferences?.skipFadeMs() ?: 0 }
+                SkipFadePlayer(
+                    player = exo,
+                    fades = fades,
+                    fadeMs = { preferences?.skipFadeMs() ?: 0 },
+                    onRelease = {
+                        playerScope.cancel()
+                        recoveryHandler.removeCallbacksAndMessages(null)
+                        sponsorBlock.release()
+                    },
+                )
             }
     }
 
@@ -182,7 +194,11 @@ object YouTubePlayerFactory {
      * [RETRIES] times in a row within [RETRY_WINDOW_MS] is passed over, as a
      * song that cannot be played would be.
      */
-    private fun recover(exo: ExoPlayer, error: androidx.media3.common.PlaybackException) {
+    private fun recover(
+        exo: ExoPlayer,
+        handler: android.os.Handler,
+        error: androidx.media3.common.PlaybackException,
+    ) {
         val item = exo.currentMediaItem ?: return
         val id = item.mediaId
         if (!exo.playWhenReady) return
@@ -194,7 +210,7 @@ object YouTubePlayerFactory {
         val at = exo.currentPosition
         val index = exo.currentMediaItemIndex
         android.util.Log.w("SquareYT", "playback failed (${error.errorCodeName}), try $attempt at ${at}ms")
-        android.os.Handler(exo.applicationLooper).postDelayed({
+        handler.postDelayed({
             // Moved on in the meantime: nothing of this to pick up.
             if (exo.currentMediaItem?.mediaId != id || exo.playerError == null) return@postDelayed
             if (attempt > RETRIES) {
@@ -609,10 +625,10 @@ object YouTubeStreams {
 
     private val infos = java.util.concurrent.ConcurrentHashMap<String, Pair<Long, StreamInfo>>()
     private val watched = java.util.concurrent.ConcurrentHashMap<String, Pair<Long, Pair<String, StreamInfo>>>()
-    private val locks = java.util.concurrent.ConcurrentHashMap<String, Any>()
+    private val stripedLocks = Array(64) { Any() }
 
-    /** One fetch per key at a time: the two halves of a video ask at once. */
-    private fun lockFor(key: String): Any = locks.computeIfAbsent(key) { Any() }
+    /** One fetch per key stripe at a time: the two halves of a video ask at once. */
+    private fun lockFor(key: String): Any = stripedLocks[(key.hashCode() and 0x7fffffff) % stripedLocks.size]
 
     /**
      * What YouTube says about a video, kept for a while: the two halves of a
@@ -660,6 +676,7 @@ object YouTubeStreams {
             }
             ?: (songId to song)
         watched[songId] = now to chosen
+        if (watched.size > 64) watched.entries.minByOrNull { it.value.first }?.let { watched.remove(it.key) }
         chosen
     }
 

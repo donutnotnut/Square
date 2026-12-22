@@ -169,6 +169,9 @@ fun LiquidBottomTabs(
             }
         }
 
+        val latestOnTabSelected by androidx.compose.runtime.rememberUpdatedState(onTabSelected)
+        val latestTabWidth by androidx.compose.runtime.rememberUpdatedState(tabWidth)
+        val latestTabsCount by androidx.compose.runtime.rememberUpdatedState(tabsCount)
         val isLtr = LocalLayoutDirection.current == LayoutDirection.Ltr
         val animationScope = rememberCoroutineScope()
         var currentIndex by remember(selectedTabIndex) {
@@ -184,7 +187,7 @@ fun LiquidBottomTabs(
                 pressedScale = 78f / 56f,
                 onDragStarted = {},
                 onDragStopped = {
-                    val targetIndex = targetValue.fastRoundToInt().fastCoerceIn(0, tabsCount - 1)
+                    val targetIndex = targetValue.fastRoundToInt().fastCoerceIn(0, latestTabsCount - 1)
                     // LOCAL CHANGE: the release itself is the selection, and it
                     // is reported even on the tab that is already selected.
                     //
@@ -192,7 +195,7 @@ fun LiquidBottomTabs(
                     // search — the bar still shows one of them as selected, and
                     // that is exactly the tab you press to get back to it.
                     currentIndex = targetIndex
-                    onTabSelected(targetIndex)
+                    latestOnTabSelected(targetIndex)
                     animateToValue(targetIndex.toFloat())
                     animationScope.launch {
                         offsetAnimation.animateTo(
@@ -202,10 +205,13 @@ fun LiquidBottomTabs(
                     }
                 },
                 onDrag = { _, dragAmount ->
-                    updateValue(
-                        (targetValue + dragAmount.x / tabWidth() * if (isLtr) 1f else -1f)
-                            .fastCoerceIn(0f, (tabsCount - 1).toFloat())
-                    )
+                    val tw = latestTabWidth()
+                    if (tw > 0f) {
+                        updateValue(
+                            (targetValue + dragAmount.x / tw * if (isLtr) 1f else -1f)
+                                .fastCoerceIn(0f, (latestTabsCount - 1).toFloat())
+                        )
+                    }
                     animationScope.launch {
                         offsetAnimation.snapTo(offsetAnimation.value + dragAmount.x)
                     }
@@ -304,11 +310,12 @@ fun LiquidBottomTabs(
             content = content
         )
 
+        val tabScaleProvider = remember(dampedDragAnimation) {
+            { lerp(1f, 1.2f, dampedDragAnimation.pressProgress) }
+        }
         CompositionLocalProvider(
             LocalLiquidBottomTabsReplica provides true,
-            LocalLiquidBottomTabScale provides {
-                lerp(1f, 1.2f, dampedDragAnimation.pressProgress)
-            }
+            LocalLiquidBottomTabScale provides tabScaleProvider,
         ) {
             // LOCAL CHANGE: only the tabs, tinted, on nothing.
             //
@@ -336,7 +343,7 @@ fun LiquidBottomTabs(
             )
         }
 
-        val indicatorAlpha by animateFloatAsState(
+        val indicatorAlpha = animateFloatAsState(
             targetValue = if (indicatorVisible) 1f else 0f,
             animationSpec = tween(220),
             label = "indicatorAlpha",
@@ -347,7 +354,7 @@ fun LiquidBottomTabs(
         val slotPlacement = Modifier
             .padding(horizontal = 4f.dp)
             .graphicsLayer {
-                alpha = indicatorAlpha
+                alpha = indicatorAlpha.value
                 translationX =
                     if (isLtr) dampedDragAnimation.value * tabWidth() + panelOffset
                     else size.width - (dampedDragAnimation.value + 1f) * tabWidth() + panelOffset

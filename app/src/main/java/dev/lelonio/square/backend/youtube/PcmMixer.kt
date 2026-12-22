@@ -192,11 +192,13 @@ class PcmMixer {
 
     fun release() {
         running = false
+        runCatching { track.pause() }
+        runCatching { track.flush() }
+        runCatching { track.stop() }
         wake()
         thread.join(500)
         worker.shutdownNow()
-        runCatching { track.stop() }
-        track.release()
+        runCatching { track.release() }
     }
 
     private fun loop() {
@@ -290,10 +292,15 @@ class PcmMixer {
             val heardUs = source.mediaTimeAt(consumed)
             val expected = heardUs?.let { target.frameAt(it) }?.let { (it - target.consumedFrames()).toInt() }
             request.computing = true
-            worker.execute {
-                val (offset, score) = locate(reference, pile, expected?.minus(REF_FRAMES))
-                request.result = Match(source, target, consumed, offset, score)
+            try {
+                worker.execute {
+                    val (offset, score) = locate(reference, pile, expected?.minus(REF_FRAMES))
+                    request.result = Match(source, target, consumed, offset, score)
+                    request.computing = false
+                }
+            } catch (_: java.util.concurrent.RejectedExecutionException) {
                 request.computing = false
+                finish(false)
             }
             return
         }

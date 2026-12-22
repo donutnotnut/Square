@@ -129,14 +129,19 @@ object PlayerChallenges {
             }
         }
         val engine = box.createIsolate(parameters)
-        // The solver and the two libraries it is bundled with (meriyah, which
-        // parses the script, and astring, which writes the lifted functions
-        // back out). The core reads them as globals of those names.
-        val lib = context.assets.open("ejs/yt.solver.lib.min.js").bufferedReader().use { it.readText() }
-        val core = context.assets.open("ejs/yt.solver.core.min.js").bufferedReader().use { it.readText() }
-        engine.evaluateJavaScriptAsync(
-            "$lib\n;var meriyah = lib.meriyah, astring = lib.astring;\n$core\n;globalThis.jsc = jsc; 'ok'",
-        ).get(PREPARE_TIMEOUT_S, TimeUnit.SECONDS)
+        try {
+            // The solver and the two libraries it is bundled with (meriyah, which
+            // parses the script, and astring, which writes the lifted functions
+            // back out). The core reads them as globals of those names.
+            val lib = context.assets.open("ejs/yt.solver.lib.min.js").bufferedReader().use { it.readText() }
+            val core = context.assets.open("ejs/yt.solver.core.min.js").bufferedReader().use { it.readText() }
+            engine.evaluateJavaScriptAsync(
+                "$lib\n;var meriyah = lib.meriyah, astring = lib.astring;\n$core\n;globalThis.jsc = jsc; 'ok'",
+            ).get(PREPARE_TIMEOUT_S, TimeUnit.SECONDS)
+        } catch (t: Throwable) {
+            runCatching { engine.close() }
+            throw t
+        }
         prepared = null
         return engine.also { isolate = it }
     }
@@ -146,6 +151,8 @@ object PlayerChallenges {
     fun reset() {
         runCatching { isolate?.close() }
         isolate = null
+        runCatching { sandbox?.close() }
+        sandbox = null
         prepared = null
     }
 

@@ -90,11 +90,15 @@ fun MotionCover(
         player.addListener(listener)
         onDispose { player.removeListener(listener) }
     }
-    val appear by androidx.compose.animation.core.animateFloatAsState(
+    val appear = androidx.compose.animation.core.animateFloatAsState(
         targetValue = if (firstFrame) 1f else 0f,
         animationSpec = androidx.compose.animation.core.tween(APPEAR_MS),
         label = "motionAppear",
     )
+
+    DisposableEffect(player) {
+        onDispose { player.release() }
+    }
 
     val lifecycle = LocalLifecycleOwner.current.lifecycle
     DisposableEffect(lifecycle, player) {
@@ -108,7 +112,6 @@ fun MotionCover(
         lifecycle.addObserver(observer)
         onDispose {
             lifecycle.removeObserver(observer)
-            player.release()
         }
     }
 
@@ -181,7 +184,7 @@ fun MotionCover(
             it.player = null
             surface[0] = null
         },
-        modifier = modifier.graphicsLayer { alpha = appear },
+        modifier = modifier.graphicsLayer { alpha = appear.value },
     )
 }
 

@@ -114,6 +114,10 @@ class SoloistPlayer(
 
     private var wantPlay = false
     private var prepared = false
+    @Volatile
+    private var released = false
+
+    val isRemotePlayback: Boolean get() = mirrored() != null
 
     /**
      * A skip by hand, shown at once: the song it goes to, at its start, in
@@ -1036,9 +1040,10 @@ class SoloistPlayer(
         sendJob?.cancel()
         val gather = (lastSendAt + SEND_GATHER_MS - now).coerceIn(0L, SEND_GATHER_MS)
         lastSendAt = now + gather
+        val sendTargetUri = current.mediaId
         sendJob = scope.launch(Dispatchers.IO) {
             if (gather > 0) kotlinx.coroutines.delay(gather)
-            if (dj) {
+            val sent = if (dj) {
                 SoloistEngine.playDj(paused)
             } else if (asContext && keepSmart && !djQueue) {
                 // Smart shuffle: the context with its songs, mixed up, as the
@@ -1047,9 +1052,9 @@ class SoloistPlayer(
                 val ordered = items.subList(from, minOf(items.size, from + CONTEXT_PAGE)).map { it.mediaId }
                 val page = mixedUp(ordered, current.mediaId)
                 val at = page.indexOf(current.mediaId).coerceAtLeast(0)
-                val sent = SoloistEngine.playContext(contextUri!!, page, at, position, paused)
-                if (sent && paused) seekWhilePaused(position)
-                if (sent) {
+                val ok = SoloistEngine.playContext(contextUri!!, page, at, position, paused)
+                if (ok && paused) seekWhilePaused(position)
+                if (ok) {
                     // The play sets shuffle off; smart shuffle again once
                     // Soloist has the context open.
                     val until = System.currentTimeMillis() + 5_000
@@ -1059,37 +1064,29 @@ class SoloistPlayer(
                     kotlinx.coroutines.delay(500)
                     SoloistEngine.setShuffleMode(true, true)
                 }
+                ok
             } else if ((asContext && !djQueue) || sorting != null) {
-                // The context as Spotify's app sends it: Soloist resolves it
-                // whole, in the order the page shows; see playSpotifyContext.
-                // The context's own songs next, as in Spotify's app: nothing
-                // left of a list of Square's own ahead of them. Taken out
-                // before the play, from what plays now: the queue set again
-                // after it had Soloist build the context's songs anew, in the
-                // playlist's own order rather than the one asked for.
-                // Soloist not yet the account's player (just started, or
-                // another device playing): its queue, kept by the account,
-                // cannot be read, and what a list of Square's own left in it
-                // came ahead of the playlist. Spotify's app is the player
-                // already when a song is picked there; Soloist is made it
-                // first. Taken out after the play instead, the queue sent
-                // back had Soloist rebuild the context in the playlist's own
-                // order, not the one the page shows.
                 if (SoloistEngine.hasOwnLeftovers() && !SoloistEngine.dropOwnLeftovers(null) && SoloistEngine.activate()) {
                     SoloistEngine.dropOwnLeftovers(null)
                 }
-                val sent = SoloistEngine.playSpotifyContext(contextUri!!, current.mediaId, position, paused, sorting)
-                if (sent && paused) seekWhilePaused(position)
+                val ok = SoloistEngine.playSpotifyContext(contextUri!!, current.mediaId, position, paused, sorting)
+                if (ok && paused) seekWhilePaused(position)
+                ok
             } else {
-                // A list of Square's own (picked from the queue, a search, a
-                // page sorted in a way Spotify has no name for). Soloist no
-                // longer takes one under a name of Square's, so the song goes
-                // on its own, as a song from search does in Spotify's app, and
-                // the rest of the list as its queue, ahead of the autoplay.
                 val rest = items.subList(index + 1, minOf(items.size, index + 1 + QUEUE_AFTER)).map { it.mediaId }
-                val sent = SoloistEngine.playTrack(current.mediaId, position, paused)
-                if (sent && paused) seekWhilePaused(position)
-                if (sent) SoloistEngine.queueAfter(current.mediaId, rest)
+                val ok = SoloistEngine.playTrack(current.mediaId, position, paused)
+                if (ok && paused) seekWhilePaused(position)
+                if (ok) SoloistEngine.queueAfter(current.mediaId, rest)
+                ok
+            }
+            if (!sent) {
+                main.post {
+                    if (!released && sentUri == sendTargetUri) {
+                        sentUri = null
+                        awaitSince = 0L
+                        invalidateState()
+                    }
+                }
             }
         }
         invalidateState()
@@ -1113,6 +1110,7 @@ class SoloistPlayer(
         SoloistEngine.expectPosition(position)
         android.util.Log.i("SoloistPlayer", "paused play sent to $position ms")
         main.post {
+            if (released) return@post
             jumped = position
             invalidateState()
         }
@@ -1178,7 +1176,11 @@ class SoloistPlayer(
             invalidateState()
             return done()
         }
-        if (playWhenReady) focus.requestFocus() else focus.abandonFocus()
+        if (playWhenReady) {
+            if (!focus.requestFocus()) return done()
+        } else {
+            focus.abandonFocus()
+        }
         if (!playWhenReady) SoloistAudio.pauseAskedAt = android.os.SystemClock.elapsedRealtime()
         if (playWhenReady) {
             stoppedForOther = false
@@ -1708,7 +1710,7 @@ class SoloistPlayer(
             }.onFailure { android.util.Log.w("SoloistPlayer", "songs of $context not known: ${it.message}") }.getOrNull()
             main.post {
                 loadingOwn = null
-                if (tracks.isNullOrEmpty()) return@post
+                if (released || tracks.isNullOrEmpty()) return@post
                 android.util.Log.i("SoloistPlayer", "smart shuffle: ${tracks.size} songs of the playlist, the rest added")
                 ownTracks = context to tracks
                 invalidateState()
@@ -1838,6 +1840,7 @@ class SoloistPlayer(
     private val generation = ++built
 
     override fun handleRelease(): ListenableFuture<*> {
+        released = true
         // As in handleStop: no play of this player's may land after it.
         sendJob?.cancel()
         sendJob = null
@@ -1913,7 +1916,10 @@ class SoloistPlayer(
         main.postDelayed(dropFlag, 6000)
     }
 
-    private fun crossfadeMs(): Long = dev.lelonio.square.data.CrossfadeStore(context).durationMs().toLong()
+    private fun crossfadeMs(): Long =
+        (context.applicationContext as? dev.lelonio.square.SquareApplication)
+            ?.crossfade?.durationMs()?.toLong()
+            ?: dev.lelonio.square.data.CrossfadeStore(context).durationMs().toLong()
 
     /**
      * The crossfade between songs that end by themselves. Soloist has none it
@@ -1945,11 +1951,12 @@ class SoloistPlayer(
      */
     private val crossfade = object : Runnable {
         override fun run() {
-            main.postDelayed(this, CROSSFADE_WATCH_MS)
+            if (released) return
             val cross = crossfadeMs()
             val anchor = state.anchor ?: return
             if (cross <= 0 || !state.playing || state.durationMs <= 0) return
             if (state.repeat == "track" || crossfadedFrom == state.trackSerial) return
+            main.postDelayed(this, CROSSFADE_WATCH_MS)
             val blocked = when {
                 local != null -> "a queue still to be sent"
                 skipping != null -> "a skip on its way"
@@ -2087,7 +2094,9 @@ class SoloistPlayer(
 
     private fun scheduleCrossfade() {
         main.removeCallbacks(crossfade)
-        main.post(crossfade)
+        if (!released && state.playing && crossfadeMs() > 0 && state.durationMs > 0) {
+            main.post(crossfade)
+        }
     }
 
     // --------------------------------------------------------------- effects
@@ -2214,6 +2223,7 @@ class SoloistPlayer(
 
     companion object {
         /** Soloist players built so far; see [generation]. */
+        @Volatile
         private var built = 0
         /** How far the music steps back under a voice note or a prompt. */
         private const val DUCK_FACTOR = 0.3f

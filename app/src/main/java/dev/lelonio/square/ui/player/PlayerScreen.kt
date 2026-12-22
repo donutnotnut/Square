@@ -827,14 +827,14 @@ fun PlayerScreen(
             }
             AmbientLight(ambient)
             // In this layer so the glass refracts the DJ, not the cover under it.
-            val djShown by animateFloatAsState(
+            val djShown = animateFloatAsState(
                 targetValue = if (djSpeaking) 1f else 0f,
                 animationSpec = tween(if (djSpeaking) 450 else 700),
                 label = "djShown",
             )
-            val djShownOn by remember { derivedStateOf { djShown > 0f } }
+            val djShownOn by remember { derivedStateOf { djShown.value > 0f } }
             if (djShownOn) {
-                DjVoice(Modifier.fillMaxSize().graphicsLayer { alpha = djShown })
+                DjVoice(Modifier.fillMaxSize().graphicsLayer { alpha = djShown.value })
             }
         }
         val canvasBlurCache = remember {
@@ -1261,14 +1261,14 @@ fun PlayerScreen(
 
             // The DJ over the cover it replaces while it talks: the cover is drawn
             // in this layer, above the light one, and hid it there.
-            val djOver by animateFloatAsState(
+            val djOver = animateFloatAsState(
                 targetValue = if (djSpeaking) 1f else 0f,
                 animationSpec = tween(if (djSpeaking) 450 else 700),
                 label = "djOver",
             )
-            val djOverOn by remember { derivedStateOf { djOver > 0f } }
+            val djOverOn by remember { derivedStateOf { djOver.value > 0f } }
             if (djOverOn) {
-                DjVoice(Modifier.fillMaxSize().graphicsLayer { alpha = djOver })
+                DjVoice(Modifier.fillMaxSize().graphicsLayer { alpha = djOver.value })
             }
         }
 
@@ -2129,7 +2129,7 @@ fun PlayerScreen(
                             onPrevious = onPrevious,
                             onToggleShuffle = onToggleShuffle,
                             onCycleRepeat = onCycleRepeat,
-                            toggles = chrome,
+                            toggles = { chrome },
                         )
 
                         // Under the transport upright; under the sleeve on
@@ -2439,53 +2439,74 @@ private const val AMBIENT_SAMPLE = 16
  * One small fetch every couple of seconds, and the sheet holds thirty-six
  * frames, so most of those are already in the cache the loader keeps.
  */
+private val panelAmbientHttp by lazy { okhttp3.OkHttpClient() }
+
 @Composable
 private fun PanelAmbient(player: Player, onAmbient: (AmbientEdges) -> Unit) {
     val manifest by dev.lelonio.square.backend.spotify.SpotifyVideoMode.manifest
         .collectAsStateWithLifecycle()
     val report by rememberUpdatedState(onAmbient)
-    val http = remember { okhttp3.OkHttpClient() }
 
     LaunchedEffect(manifest) {
         val current = manifest ?: return@LaunchedEffect
         var lastUrl: String? = null
+        var lastPanelKey: String? = null
         var sheet: android.graphics.Bitmap? = null
-        while (true) {
-            val at = withContext(kotlinx.coroutines.Dispatchers.Main) { player.currentPosition }
-            val panel = current.panelAt(at)
-            if (panel == null) {
-                kotlinx.coroutines.delay(AMBIENT_INTERVAL_MS)
-                continue
-            }
-            withContext(kotlinx.coroutines.Dispatchers.IO) {
-                runCatching {
-                    if (panel.url != lastUrl) {
-                        val request = okhttp3.Request.Builder().url(panel.url).build()
-                        val bytes = http.newCall(request).execute().use { it.body?.bytes() }
-                        sheet?.recycle()
-                        sheet = bytes?.let {
-                            android.graphics.BitmapFactory.decodeByteArray(it, 0, it.size)
-                        }
-                        lastUrl = panel.url
-                    }
-                    val whole = sheet ?: return@runCatching
-                    // The one frame out of the sheet, small: the glow is four
-                    // averaged edges, and averaging is cheaper on few pixels.
-                    val frame = android.graphics.Bitmap.createBitmap(
-                        whole,
-                        panel.left.coerceIn(0, (whole.width - 1).coerceAtLeast(0)),
-                        panel.top.coerceIn(0, (whole.height - 1).coerceAtLeast(0)),
-                        panel.width.coerceAtMost(whole.width - panel.left),
-                        panel.height.coerceAtMost(whole.height - panel.top),
-                    )
-                    val small = frame.scale(AMBIENT_SAMPLE, AMBIENT_SAMPLE)
-                    frame.recycle()
-                    val edges = small.edges()
-                    small.recycle()
-                    withContext(kotlinx.coroutines.Dispatchers.Main) { report(edges) }
+        try {
+            while (true) {
+                val (playing, at) = withContext(kotlinx.coroutines.Dispatchers.Main) {
+                    player.isPlaying to player.currentPosition
                 }
+                if (!playing) {
+                    kotlinx.coroutines.delay(AMBIENT_INTERVAL_MS)
+                    continue
+                }
+                val panel = current.panelAt(at)
+                if (panel == null) {
+                    kotlinx.coroutines.delay(AMBIENT_INTERVAL_MS)
+                    continue
+                }
+                val panelKey = "${panel.url}:${panel.left}:${panel.top}:${panel.width}:${panel.height}"
+                if (panelKey == lastPanelKey) {
+                    kotlinx.coroutines.delay(AMBIENT_INTERVAL_MS)
+                    continue
+                }
+                withContext(kotlinx.coroutines.Dispatchers.IO) {
+                    runCatching {
+                        if (panel.url != lastUrl) {
+                            val request = okhttp3.Request.Builder().url(panel.url).build()
+                            val bytes = panelAmbientHttp.newCall(request).execute().use { it.body?.bytes() }
+                            sheet?.recycle()
+                            sheet = bytes?.let {
+                                android.graphics.BitmapFactory.decodeByteArray(it, 0, it.size)
+                            }
+                            lastUrl = panel.url
+                        }
+                        val whole = sheet ?: return@runCatching
+                        // The one frame out of the sheet, small: the glow is four
+                        // averaged edges, and averaging is cheaper on few pixels.
+                        val left = panel.left.coerceIn(0, (whole.width - 1).coerceAtLeast(0))
+                        val top = panel.top.coerceIn(0, (whole.height - 1).coerceAtLeast(0))
+                        val w = panel.width.coerceIn(1, (whole.width - left).coerceAtLeast(1))
+                        val h = panel.height.coerceIn(1, (whole.height - top).coerceAtLeast(1))
+                        val frame = android.graphics.Bitmap.createBitmap(whole, left, top, w, h)
+                        var small: android.graphics.Bitmap? = null
+                        val edges = try {
+                            small = frame.scale(AMBIENT_SAMPLE, AMBIENT_SAMPLE)
+                            small.edges()
+                        } finally {
+                            if (small != null && small !== frame) small.recycle()
+                            if (frame !== whole) frame.recycle()
+                        }
+                        lastPanelKey = panelKey
+                        withContext(kotlinx.coroutines.Dispatchers.Main) { report(edges) }
+                    }
+                }
+                kotlinx.coroutines.delay(AMBIENT_INTERVAL_MS)
             }
-            kotlinx.coroutines.delay(AMBIENT_INTERVAL_MS)
+        } finally {
+            sheet?.recycle()
+            sheet = null
         }
     }
 }
@@ -2927,7 +2948,7 @@ internal fun Controls(
      * How much of shuffle and repeat is showing, 0 to 1: they step aside with
      * the rest while the lyrics are read alone, and the three discs stay put.
      */
-    toggles: Float = 1f,
+    toggles: () -> Float = { 1f },
 ) {
     // One blend group, as upstream draws a row of glass buttons: a pressed
     // disc swells towards its neighbour and melts into it as they meet.
@@ -2939,14 +2960,13 @@ internal fun Controls(
     ) {
             // Their place is kept, so the discs do not slide; a press on the empty
             // place does nothing but bring them back.
-            val togglesOn = toggles > 0.5f
-            Box(Modifier.graphicsLayer { alpha = toggles }) {
+            Box(Modifier.graphicsLayer { alpha = toggles() }) {
                 ToggleIcon(
                     icon = PhosphorIcons.Regular.Shuffle,
                     description = stringResource(if (state.smartShuffle) R.string.smart_shuffle else R.string.shuffle_play),
                     active = state.shuffleEnabled,
                     smart = state.smartShuffle,
-                    onClick = { if (togglesOn) onToggleShuffle() },
+                    onClick = { if (toggles() > 0.5f) onToggleShuffle() },
                 )
             }
 
@@ -3022,7 +3042,7 @@ internal fun Controls(
                 )
             }
 
-            Box(Modifier.graphicsLayer { alpha = toggles }) {
+            Box(Modifier.graphicsLayer { alpha = toggles() }) {
                 ToggleIcon(
                     icon = if (state.repeatMode == Player.REPEAT_MODE_ONE) {
                         PhosphorIcons.Regular.RepeatOnce
@@ -3031,7 +3051,7 @@ internal fun Controls(
                     },
                     description = stringResource(R.string.repeat),
                     active = state.repeatMode != Player.REPEAT_MODE_OFF,
-                    onClick = { if (togglesOn) onCycleRepeat() },
+                    onClick = { if (toggles() > 0.5f) onCycleRepeat() },
                 )
             }
     }

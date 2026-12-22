@@ -263,22 +263,28 @@ class Updater(context: Context) {
             PackageInstaller.SessionParams.MODE_FULL_INSTALL,
         )
         val sessionId = installer.createSession(params)
-        installer.openSession(sessionId).use { session ->
-            session.openWrite("square", 0, apk.length()).use { output ->
-                apk.inputStream().use { it.copyTo(output) }
-                session.fsync(output)
+        try {
+            installer.openSession(sessionId).use { session ->
+                session.openWrite("square", 0, apk.length()).use { output ->
+                    apk.inputStream().use { it.copyTo(output) }
+                    session.fsync(output)
+                }
+                session.commit(
+                    PendingIntent.getBroadcast(
+                        app,
+                        0,
+                        Intent(app, InstallReceiver::class.java)
+                            .setPackage(app.packageName),
+                        PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_MUTABLE,
+                    ).intentSender,
+                )
             }
-            session.commit(
-                PendingIntent.getBroadcast(
-                    app,
-                    0,
-                    Intent(app, InstallReceiver::class.java)
-                        .setPackage(app.packageName),
-                    PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_MUTABLE,
-                ).intentSender,
-            )
+        } catch (t: Throwable) {
+            runCatching { installer.abandonSession(sessionId) }
+            throw t
+        } finally {
+            apk.delete()
         }
-        apk.delete()
     }
 
     /** Whether the user has allowed this app to install packages at all. */

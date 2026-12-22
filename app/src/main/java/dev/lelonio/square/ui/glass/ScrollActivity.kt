@@ -28,6 +28,8 @@ class ScrollActivity(
 ) : NestedScrollConnection {
 
     private var downwards = 0f
+    private var _scrolling: Boolean = false
+    private var lastScrollAtNs: Long = 0L
 
     /**
      * Read during draw, so it is a plain field rather than a state.
@@ -35,13 +37,24 @@ class ScrollActivity(
      * Nothing recomposes when it changes — the surfaces that care call it back
      * on their own frame — which is the point: a scroll would otherwise
      * recompose the whole window twice, once to say it started and once to say
-     * it stopped.
+     * it stopped. A 900 ms safety timeout prevents a cancelled gesture that
+     * skips onPostFling from leaving glass permanently frozen.
      */
-    var scrolling: Boolean = false
-        private set
+    val scrolling: Boolean
+        get() {
+            if (!_scrolling) return false
+            if (System.nanoTime() - lastScrollAtNs > SCROLL_SAFETY_TIMEOUT_NS) {
+                _scrolling = false
+                return false
+            }
+            return true
+        }
 
     override fun onPreScroll(available: Offset, source: NestedScrollSource): Offset {
-        if (available.y != 0f) scrolling = true
+        if (available.y != 0f) {
+            _scrolling = true
+            lastScrollAtNs = System.nanoTime()
+        }
 
         // Folding is a matter of travel, not of direction alone: a few pixels
         // either way while a finger settles must not close the bar.
@@ -76,7 +89,8 @@ class ScrollActivity(
     }
 
     override suspend fun onPreFling(available: Velocity): Velocity {
-        scrolling = true
+        _scrolling = true
+        lastScrollAtNs = System.nanoTime()
         return Velocity.Zero
     }
 
@@ -87,7 +101,11 @@ class ScrollActivity(
      * stopped and the glass is being looked at rather than moved.
      */
     override suspend fun onPostFling(consumed: Velocity, available: Velocity): Velocity {
-        scrolling = false
+        _scrolling = false
         return Velocity.Zero
+    }
+
+    private companion object {
+        const val SCROLL_SAFETY_TIMEOUT_NS = 900_000_000L
     }
 }

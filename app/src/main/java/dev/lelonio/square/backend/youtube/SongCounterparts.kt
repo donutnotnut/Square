@@ -80,15 +80,20 @@ object SongCounterparts {
 
     /** Remembers [items] as shown, so the resolver can find their songs if they are played. */
     fun remember(items: List<SongItem>) {
+        if (shown.size > MAX_CACHE) shown.clear()
         items.filter(::isVideo).forEach { shown[it.id] = it }
     }
 
     suspend fun find(video: SongItem): SongItem? {
         found[video.id]?.let { return it.song }
         val lock = searching.computeIfAbsent(video.id) { Mutex() }
-        return lock.withLock {
-            found[video.id]?.let { return@withLock it.song }
-            search(video)
+        return try {
+            lock.withLock {
+                found[video.id]?.let { return@withLock it.song }
+                search(video)
+            }
+        } finally {
+            searching.remove(video.id, lock)
         }
     }
 
@@ -113,7 +118,13 @@ object SongCounterparts {
                 .firstOrNull { isSongOf(video, title, it) }
         }
         // A timeout is not an answer: asked again next time.
-        if (match != null || answered) found[video.id] = Found(match)
+        if (match != null || answered) {
+            if (found.size >= MAX_CACHE) {
+                found.entries.firstOrNull { it.value.song == null }?.let { found.remove(it.key) }
+                    ?: found.keys.firstOrNull()?.let { found.remove(it) }
+            }
+            found[video.id] = Found(match)
+        }
         if (match != null) {
             _resolved.tryEmit(video.id to match)
             save()
@@ -174,15 +185,17 @@ object SongCounterparts {
     }
 
     private fun load() {
-        val source = file?.takeIf { it.exists() } ?: return
-        runCatching {
-            val entries = JSONArray(source.readText())
-            for (i in 0 until entries.length()) {
-                val entry = entries.getJSONObject(i)
-                val video = entry.getString("v")
-                found.putIfAbsent(video, Found(songOf(entry.getJSONObject("s"))))
-            }
-        }.onFailure { android.util.Log.w(TAG, "counterparts unreadable", it) }
+        synchronized(saveLock) {
+            val source = file?.takeIf { it.exists() } ?: return
+            runCatching {
+                val entries = JSONArray(source.readText())
+                for (i in 0 until entries.length()) {
+                    val entry = entries.getJSONObject(i)
+                    val video = entry.getString("v")
+                    found.putIfAbsent(video, Found(songOf(entry.getJSONObject("s"))))
+                }
+            }.onFailure { android.util.Log.w(TAG, "counterparts unreadable", it) }
+        }
     }
 
     private fun save() {
@@ -241,6 +254,7 @@ object SongCounterparts {
     private const val MUSIC_VIDEO_TYPE_ATV = "MUSIC_VIDEO_TYPE_ATV"
     private const val TIMEOUT_MS = 5_000L
     private const val CANDIDATES = 5
+    private const val MAX_CACHE = 2_000
 
     /** An intro or an outro the record does not have, at most. */
     private const val DURATION_SLACK_S = 75

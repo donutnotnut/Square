@@ -322,11 +322,12 @@ class MediaBrowseTree(
                 android.util.Log.w(TAG, "toggleLike remote sync failed for $id: ${ex.message}", ex)
                 app.likedStore.toggle(uri)
                 val revertedLiked = !nowLiked
+                val livePlayer = session.player.unwrapped
                 session.connectedControllers.forEach { ctrl ->
                     session.setMediaButtonPreferences(
                         ctrl,
                         layoutFor(
-                            player,
+                            livePlayer,
                             shadeAndCar = session.isMediaNotificationController(ctrl),
                             isLiked = revertedLiked,
                         ),
@@ -380,10 +381,11 @@ class MediaBrowseTree(
                 .onFailure { android.util.Log.w(TAG, "no station for $uri: $it") }
                 .getOrDefault(emptyList())
             if (tracks.isEmpty()) return@launch
-
-            player.setMediaItems(tracks.map { queueItem(it, strings.getString(R.string.radio)) })
-            player.prepare()
-            player.play()
+            ensurePlayerFor(tracks.firstOrNull()?.uri)
+            val livePlayer = session.player.unwrapped
+            livePlayer.setMediaItems(tracks.map { queueItem(it, strings.getString(R.string.radio)) })
+            livePlayer.prepare()
+            livePlayer.play()
         }
     }
 
@@ -434,8 +436,8 @@ class MediaBrowseTree(
 
         // Media3 hands the page through untouched; a browser that asks for one
         // and gets the whole list shows the first page repeated forever.
-        val from = (page * pageSize).coerceAtMost(children.size)
-        val to = (from + pageSize).coerceAtMost(children.size)
+        val from = (page.toLong() * pageSize.toLong()).coerceIn(0L, children.size.toLong()).toInt()
+        val to = (from.toLong() + pageSize.toLong()).coerceIn(from.toLong(), children.size.toLong()).toInt()
         LibraryResult.ofItemList(ImmutableList.copyOf(children.subList(from, to)), params)
     }
 
@@ -515,8 +517,8 @@ class MediaBrowseTree(
     ): ListenableFuture<LibraryResult<ImmutableList<MediaItem>>> = scope.future {
         val node = searchNode(query)
         val items = search(query).map { playable(node, it) }
-        val from = (page * pageSize).coerceAtMost(items.size)
-        val to = (from + pageSize).coerceAtMost(items.size)
+        val from = (page.toLong() * pageSize.toLong()).coerceIn(0L, items.size.toLong()).toInt()
+        val to = (from.toLong() + pageSize.toLong()).coerceIn(from.toLong(), items.size.toLong()).toInt()
         LibraryResult.ofItemList(ImmutableList.copyOf(items.subList(from, to)), params)
     }
 

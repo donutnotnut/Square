@@ -165,6 +165,7 @@ object YouTubeDownloads {
                         body.byteStream().use { input ->
                             val buffer = ByteArray(BUFFER_BYTES)
                             while (true) {
+                                if (trackUri in cancelled) throw kotlinx.coroutines.CancellationException("removed")
                                 val read = input.read(buffer)
                                 if (read < 0) break
                                 out.write(buffer, 0, read)
@@ -187,6 +188,8 @@ object YouTubeDownloads {
         } catch (t: Throwable) {
             part.delete()
             throw t
+        } finally {
+            cancelled.remove(trackUri)
         }
 
         DownloadStore.FileRecord(

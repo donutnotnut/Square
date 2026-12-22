@@ -556,10 +556,15 @@ fun SquareApp(
 ) {
     val state by viewModel.state.collectAsStateWithLifecycle()
     val listeningEvents by viewModel.listeningEvents.collectAsStateWithLifecycle()
-    LaunchedEffect(state is MainViewModel.UiState.Ready) {
-        if (state is MainViewModel.UiState.Ready) while (true) {
-            viewModel.syncListeningHistory()
-            kotlinx.coroutines.delay(300_000)
+    val appLifecycle = androidx.lifecycle.compose.LocalLifecycleOwner.current
+    LaunchedEffect(state is MainViewModel.UiState.Ready, appLifecycle) {
+        if (state is MainViewModel.UiState.Ready) {
+            appLifecycle.repeatOnLifecycle(androidx.lifecycle.Lifecycle.State.STARTED) {
+                while (true) {
+                    viewModel.syncListeningHistory()
+                    kotlinx.coroutines.delay(300_000)
+                }
+            }
         }
     }
     val playlist by viewModel.playlist.collectAsStateWithLifecycle()
@@ -700,10 +705,16 @@ fun SquareApp(
         onPlayNext = { indices ->
             player?.let { p ->
                 // In their order, each just after the one moved before it.
-                // Every one comes after the playing track, so moving one
-                // leaves the places of those still to move as they were.
-                val after = p.currentMediaItemIndex + 1
-                indices.distinct().sorted().forEachIndexed { k, at -> p.moveMediaItem(at, after + k) }
+                val count = p.mediaItemCount
+                if (count <= 1) return@let
+                val after = (p.currentMediaItemIndex + 1).coerceIn(0, count - 1)
+                indices.distinct()
+                    .filter { it in 0 until count && it != p.currentMediaItemIndex }
+                    .sorted()
+                    .forEachIndexed { k, at ->
+                        val dest = (after + k).coerceIn(0, count - 1)
+                        if (at != dest) p.moveMediaItem(at, dest)
+                    }
             }
         },
         onUndo = queueUndo?.let { taken ->
@@ -977,12 +988,14 @@ fun SquareApp(
     // The account's Jam, read while the app is open with Soloist playing: the
     // mini player and the player say when one is on, joined from any phone.
     val jamContext = androidx.compose.ui.platform.LocalContext.current
-    LaunchedEffect(Unit) {
-        while (true) {
-            if (dev.lelonio.square.playback.soloist.SoloistEngine.isEnabled(jamContext)) {
-                dev.lelonio.square.data.Jam.refresh()
+    LaunchedEffect(appLifecycle) {
+        appLifecycle.repeatOnLifecycle(androidx.lifecycle.Lifecycle.State.STARTED) {
+            while (true) {
+                if (dev.lelonio.square.playback.soloist.SoloistEngine.isEnabled(jamContext)) {
+                    dev.lelonio.square.data.Jam.refresh()
+                }
+                kotlinx.coroutines.delay(if (dev.lelonio.square.data.Jam.session.value != null) 5_000 else 20_000)
             }
-            kotlinx.coroutines.delay(if (dev.lelonio.square.data.Jam.session.value != null) 5_000 else 20_000)
         }
     }
 
@@ -1335,6 +1348,10 @@ fun SquareApp(
     // whole of Liked Songs.
     LaunchedEffect(playback.mediaId) { viewModel.checkLiked(playback.mediaId) }
 
+    // Better words found after a song was shown some: word-timed lyrics from a
+    // source further down the order. Swapped in if that song is still on.
+    val playingUri by rememberUpdatedState(playback.mediaId)
+
     // Fetched per track. Most of the catalogue has none, so a null result is an
     // ordinary answer that shows an empty state rather than an error.
     LaunchedEffect(playback.mediaId, playback.title, playback.artist) {
@@ -1369,9 +1386,9 @@ fun SquareApp(
             lyricsFor = null
         }
 
-        if (playback.mediaId != uri && localState.value.mediaId != uri) return@LaunchedEffect
+        if (playingUri != uri && localState.value.mediaId != uri) return@LaunchedEffect
 
-        lyrics = runCatching {
+        val fetched = try {
             (context.applicationContext as dev.lelonio.square.SquareApplication)
                 .activeBackend
                 .lyrics(
@@ -1380,19 +1397,19 @@ fun SquareApp(
                     artist = currentArtist,
                     durationMs = currentDuration,
                 )
-        }.getOrNull()
+        } catch (e: kotlinx.coroutines.CancellationException) {
+            throw e
+        } catch (_: Throwable) {
+            null
+        }
 
         // Only if this is still the song being played. Dismiss the spinner by assigning lyricsFor.
-        if (playback.mediaId == uri || localState.value.mediaId == uri) {
+        if (playingUri == uri || localState.value.mediaId == uri) {
+            lyrics = fetched
             lyricsFor = uri
-        } else {
-            lyrics = null
         }
     }
 
-    // Better words found after a song was shown some: word-timed lyrics from a
-    // source further down the order. Swapped in if that song is still on.
-    val playingUri by rememberUpdatedState(playback.mediaId)
     LaunchedEffect(Unit) {
         dev.lelonio.square.backend.lyrics.LyricsLibrary.upgrades.collect { (uri, better) ->
             if (uri == playingUri) {
@@ -1761,11 +1778,12 @@ fun SquareApp(
                 // its own, and the tab bar and the now-playing bar step out of
                 // the way for it instead of floating over a form.
                 val chromeHidden = route == Routes.SETTINGS
-                val chrome by animateFloatAsState(
+                val chrome = animateFloatAsState(
                     if (chromeHidden) 0f else 1f,
                     tween(220),
                     label = "chrome",
                 )
+                val chromeVisible by remember { derivedStateOf { chrome.value > 0.01f } }
 
                 // Lists end above the bottom bar and the mini player rather than
                 // scrolling behind them.
@@ -2316,6 +2334,7 @@ fun SquareApp(
                                     // Whose it is, from the library's own index;
                                     // unknown is still offered, as before.
                                     playlistMenuMine = it.mine != false
+                                    playlistMenuSaved = true
                                     playlistMenu = it
                                 },
                                 artists = followedArtists,
@@ -2601,7 +2620,7 @@ fun SquareApp(
                                         playlistMenu = CatalogPlaylist(
                                             uri = uri,
                                             name = page.name,
-                                            artworkUrl = playlist.artworkUrl,
+                                            artworkUrl = page.artworkUrl,
                                         )
                                     },
                                 )
@@ -2645,7 +2664,7 @@ fun SquareApp(
                 // until the process dies.
                 // Faded out *and* taken out: a transparent bar still swallows
                 // the taps meant for the page underneath it.
-                if (chrome > 0.01f) Box(
+                if (chromeVisible) Box(
                     Modifier
                         .align(Alignment.BottomCenter)
                         // Sideways, no wider than a phone held upright: a bar
@@ -2662,7 +2681,7 @@ fun SquareApp(
                         // player still swallows the taps meant for the
                         // transport.
                         .graphicsLayer {
-                            alpha = (1f - expand.value * 3f).coerceIn(0f, 1f) * chrome
+                            alpha = (1f - expand.value * 3f).coerceIn(0f, 1f) * chrome.value
                         }
                         .onSizeChanged {
                             if (!tabBarScroll.isInline) {
@@ -3481,8 +3500,8 @@ fun SquareApp(
                     )
                 }
 
-                if (playback.hasItem && chrome > 0.01f) {
-                    Box(Modifier.fillMaxSize().graphicsLayer { alpha = chrome }) {
+                if (playback.hasItem && chromeVisible) {
+                    Box(Modifier.fillMaxSize().graphicsLayer { alpha = chrome.value }) {
                     NowPlayingSheet(
                         progress = expand,
                         background = {
@@ -4844,7 +4863,9 @@ private fun UpdatePrompt(
     val updater = remember(context) {
         (context.applicationContext as dev.lelonio.square.SquareApplication).updater
     }
-    val prefs = remember(context) { dev.lelonio.square.data.PreferencesStore(context) }
+    val prefs = remember(context) {
+        (context.applicationContext as dev.lelonio.square.SquareApplication).preferences
+    }
     val scope = rememberCoroutineScope()
     val state by updater.state.collectAsStateWithLifecycle()
 

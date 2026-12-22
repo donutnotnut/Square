@@ -1229,7 +1229,13 @@ private fun scrolledAway(index: Int, offset: Int): Float =
  */
 private fun Modifier.topFade(amount: () -> Float): Modifier = this
     .pageFade { FADE_FRACTION * amount() }
-    .graphicsLayer(compositingStrategy = androidx.compose.ui.graphics.CompositingStrategy.Offscreen)
+    .graphicsLayer {
+        compositingStrategy = if (amount() > 0.01f) {
+            androidx.compose.ui.graphics.CompositingStrategy.Offscreen
+        } else {
+            androidx.compose.ui.graphics.CompositingStrategy.Auto
+        }
+    }
     .drawWithContent {
         drawContent()
         val a = amount()

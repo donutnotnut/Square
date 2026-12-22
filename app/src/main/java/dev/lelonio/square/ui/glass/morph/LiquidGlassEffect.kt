@@ -71,8 +71,9 @@ fun BackdropEffectScope.liquidGlassMaterial(
     val scale = dpr / 3f
     // A shape with no corner of its own (a capsule) is upstream's
     // borderRadius 9999, which the shader clamps to half the short side.
+    val fullSize = androidx.compose.ui.geometry.Size(size.width / contentScale, size.height / contentScale)
     val radius = (shape as? CornerBasedShape)
-        ?.topStart?.toPx(size, this)
+        ?.topStart?.toPx(fullSize, this)
         ?.times(contentScale)
         ?.fastCoerceAtMost(size.minDimension / 2f)
         ?: (size.minDimension / 2f)

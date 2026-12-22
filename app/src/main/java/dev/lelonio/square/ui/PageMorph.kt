@@ -147,8 +147,10 @@ object PageMorph {
     private var held: Origin? = null
     private var heldFor by mutableStateOf<String?>(null)
 
-    /** Where each page still open came from, for going back to it. */
-    private val origins = HashMap<String, Origin?>()
+    /** Where each page still open came from, for going back to it. Bounded LRU. */
+    private val origins = object : LinkedHashMap<String, Origin?>(16, 0.75f, true) {
+        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, Origin?>?): Boolean = size > 16
+    }
 
     /** Whether the page's next movement is this one rather than a plain one. */
     private var active by mutableStateOf(false)
@@ -249,7 +251,7 @@ object PageMorph {
             ?.minByOrNull { (it.coverBounds()!!.center - origin.cover.center).getDistanceSquared() }
             ?: return null
         val cover = area.coverBounds() ?: return null
-        landing = area
+        if (landing !== area) landing = area
         val row = if (origin.row != null) area.words() else null
         val bounds = if (origin.row != null) area.ownBounds() ?: return null else cover
         return origin.at(bounds, cover, row)
@@ -295,11 +297,12 @@ object PageMorph {
         }
         val mine: () -> Boolean = remember(mineState) { { mineState.value } }
         if (owns()) running = mine
+        val holdKey = remember { "page:${System.identityHashCode(this)}:${key.orEmpty()}" }
         // A page growing is held at 60 Hz on a mid-range phone; see FrameRate.
-        LaunchedEffect(progress) {
+        LaunchedEffect(progress, holdKey) {
             androidx.compose.runtime.snapshotFlow { mine() }
                 .collect {
-                    dev.lelonio.square.ui.perf.FrameRate.hold("page", it)
+                    dev.lelonio.square.ui.perf.FrameRate.hold(holdKey, it)
                     dev.lelonio.square.ui.perf.FrameRate.pageTravel = it &&
                         dev.lelonio.square.ui.perf.DeviceTier.midRange
                     dev.lelonio.square.ui.perf.FrameRate.pagePictures = it &&
@@ -309,17 +312,22 @@ object PageMorph {
         }
         // Gone, the page has nothing more under way, and nothing may go on
         // standing aside or holding still for it.
-        DisposableEffect(Unit) {
+        DisposableEffect(holdKey) {
             val counted = on()
             if (counted) BackGesture.pages++
             onDispose {
-                dev.lelonio.square.ui.perf.FrameRate.hold("page", false)
+                dev.lelonio.square.ui.perf.FrameRate.hold(holdKey, false)
                 if (running === mine) {
                     dev.lelonio.square.ui.perf.FrameRate.pagePictures = false
                     dev.lelonio.square.ui.perf.FrameRate.pageTravel = false
+                    running = { false }
+                    if (leaving && (key == null || heldFor == key)) {
+                        key?.let { origins.remove(it) }
+                        held = null
+                        pressed = null
+                    }
                 }
                 if (counted) BackGesture.pages--
-                if (running === mine) running = { false }
                 landing = null
             }
         }
@@ -328,7 +336,7 @@ object PageMorph {
         val picture by remember {
             derivedStateOf {
                 if (on() && mine()) {
-                    (held?.picture as? BitmapDrawable)?.bitmap?.asImageBitmap()
+                    (held?.picture as? BitmapDrawable)?.bitmap?.takeUnless { it.isRecycled }?.asImageBitmap()
                 } else {
                     null
                 }

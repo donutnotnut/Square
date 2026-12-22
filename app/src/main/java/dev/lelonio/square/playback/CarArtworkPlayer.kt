@@ -129,7 +129,7 @@ class CarArtworkPlayer(player: Player) : ForwardingPlayer(player) {
         override fun onTimelineChanged(timeline: Timeline, reason: Int) =
             inner.onTimelineChanged(out(timeline), reason)
 
-        override fun onEvents(player: Player, events: Player.Events) = inner.onEvents(player, events)
+        override fun onEvents(player: Player, events: Player.Events) = inner.onEvents(this@CarArtworkPlayer, events)
         override fun onTracksChanged(tracks: androidx.media3.common.Tracks) = inner.onTracksChanged(tracks)
         override fun onPlaylistMetadataChanged(mediaMetadata: MediaMetadata) =
             inner.onPlaylistMetadataChanged(mediaMetadata)

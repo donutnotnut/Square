@@ -93,9 +93,12 @@ fun NowPlayingSheet(
     // happens when the answer *changes*, not when the number does.
     val expandedVisible by remember { derivedStateOf { progress.value > 0.001f } }
 
-    // True only at the two ends of the travel; see LocalGlassEnabled.
-    val settled by remember {
-        derivedStateOf { progress.value <= 0.001f || progress.value >= AT_REST }
+    // True only when the player is actually open and settled at rest.
+    // While collapsed offscreen (keepPlayer == true, progress == 0), this is
+    // FALSE so hidden player effects (MotionCover, VideoStage, CoverAura,
+    // keepScreenOn, live glass shaders, Jam polling) never waste battery/GPU.
+    val playerOpenSettled by remember {
+        derivedStateOf { progress.value >= AT_REST }
     }
     // The same, asked while a frame is drawn: every pane on the player holds
     // its capture for the length of the travel; see LocalGlassHeldWhileMoving.
@@ -258,8 +261,8 @@ fun NowPlayingSheet(
                         background()
                     }
                     androidx.compose.runtime.CompositionLocalProvider(
-                        LocalGlassEnabled provides settled,
-                        LocalPlayerSettled provides settled,
+                        LocalGlassEnabled provides playerOpenSettled,
+                        LocalPlayerSettled provides playerOpenSettled,
                         LocalGlassFrozen provides glassHeld,
                         dev.lelonio.square.ui.glass.LocalGlassHeldWhileMoving provides travelling,
                     ) {

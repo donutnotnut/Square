@@ -48,10 +48,15 @@ open class SquareWidget : AppWidgetProvider() {
      */
     class Tile : SquareWidget()
 
-    override fun onUpdate(context: Context, manager: AppWidgetManager, ids: IntArray) = refresh(context)
+    override fun onUpdate(context: Context, manager: AppWidgetManager, ids: IntArray) {
+        val pending = goAsync()
+        refresh(context) { pending.finish() }
+    }
 
-    override fun onAppWidgetOptionsChanged(context: Context, manager: AppWidgetManager, id: Int, options: Bundle) =
-        refresh(context)
+    override fun onAppWidgetOptionsChanged(context: Context, manager: AppWidgetManager, id: Int, options: Bundle) {
+        val pending = goAsync()
+        refresh(context) { pending.finish() }
+    }
 
     override fun onReceive(context: Context, intent: Intent) {
         when (intent.action) {
@@ -128,24 +133,31 @@ open class SquareWidget : AppWidgetProvider() {
         }
 
         /** Draws every Square widget again from what is kept. */
-        fun refresh(context: Context) {
+        fun refresh(context: Context, onFinished: (() -> Unit)? = null) {
             val app = context.applicationContext
             val manager = AppWidgetManager.getInstance(app)
             val ids = manager.getAppWidgetIds(ComponentName(app, SquareWidget::class.java)) +
                 manager.getAppWidgetIds(ComponentName(app, Tile::class.java))
-            if (ids.isEmpty()) return
+            if (ids.isEmpty()) {
+                onFinished?.invoke()
+                return
+            }
             drawing?.cancel()
             drawing = scope.launch {
-                val now = stored(app)
-                val backend = (app as SquareApplication).preferences.backend.value
-                val playlists = app.widgetPlaylists.recent(backend).take(PLAYLIST_SLOTS)
-                val density = app.resources.displayMetrics.density
-                val cover = now?.artworkUri?.let { load(app, it, 512) }
-                val covers = playlists.map { entry -> entry.artworkUrl?.let { load(app, it, 192) } }
-                ids.forEach { id ->
-                    val options = manager.getAppWidgetOptions(id)
-                    val views = build(app, options, now, cover, playlists, covers, density)
-                    runCatching { manager.updateAppWidget(id, views) }
+                try {
+                    val now = stored(app)
+                    val backend = (app as SquareApplication).preferences.backend.value
+                    val playlists = app.widgetPlaylists.recent(backend).take(PLAYLIST_SLOTS)
+                    val density = app.resources.displayMetrics.density
+                    val cover = now?.artworkUri?.let { load(app, it, 512) }
+                    val covers = playlists.map { entry -> entry.artworkUrl?.let { load(app, it, 192) } }
+                    ids.forEach { id ->
+                        val options = manager.getAppWidgetOptions(id)
+                        val views = build(app, options, now, cover, playlists, covers, density)
+                        runCatching { manager.updateAppWidget(id, views) }
+                    }
+                } finally {
+                    onFinished?.invoke()
                 }
             }
         }

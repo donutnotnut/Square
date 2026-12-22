@@ -71,13 +71,24 @@ internal class VocalModel private constructor(private val parts: List<Part>) {
         }
     }
 
+    @Volatile private var closed = false
+
     /** One block, laid out as [StemSeparator] describes; null if it failed. */
     fun run(block: FloatArray): FloatArray? = synchronized(this) {
+        if (closed) return@synchronized null
         try {
             if (shared) runShared(block) else runCopied(block)
         } catch (e: Throwable) {
             android.util.Log.w(TAG, "model failed: $e")
             null
+        }
+    }
+
+    fun close() = synchronized(this) {
+        if (closed) return
+        closed = true
+        parts.forEach { part ->
+            runCatching { part.model.close() }
         }
     }
 

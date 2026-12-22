@@ -364,9 +364,12 @@ fun LyricsView(
     onShareLine: ((String) -> Unit)? = null,
     onSeek: (Long) -> Unit,
 ) {
+    val lyricsContentKey = remember(lyrics.synced, lyrics.lines.size, lyrics.lines.firstOrNull()?.text, lyrics.lines.firstOrNull()?.startTimeMs) {
+        Triple(lyrics.synced, lyrics.lines.size, lyrics.lines.firstOrNull()?.let { "${it.startTimeMs}:${it.text}" })
+    }
     val lines = remember(lyrics) { prepareAnimatedLines(lyrics) }
-    val listState = remember(lyrics) { LazyListState() }
-    var autoScrollPaused by remember(lyrics) { mutableStateOf(false) }
+    val listState = remember(lyricsContentKey) { LazyListState() }
+    var autoScrollPaused by remember(lyricsContentKey) { mutableStateOf(false) }
 
     LaunchedEffect(listState) {
         listState.interactionSource.interactions.collect { interaction ->
@@ -449,7 +452,10 @@ fun LyricsView(
             .fillMaxSize()
             .graphicsLayer { clip = false },
     ) {
-        CompositionLocalProvider(LocalBringIntoViewSpec provides noOpBringIntoViewSpec) {
+        CompositionLocalProvider(
+            LocalBringIntoViewSpec provides noOpBringIntoViewSpec,
+            LocalLyricsPlaying provides isPlaying,
+        ) {
             LazyColumn(
                 state = listState,
                 verticalArrangement = Arrangement.spacedBy(8.dp),
@@ -490,7 +496,7 @@ fun LyricsView(
                     }
                 }
 
-                val lyricsInstanceKey = System.identityHashCode(lyrics)
+                val lyricsInstanceKey = lyricsContentKey.hashCode()
                 itemsIndexed(
                     items = lines,
                     key = { index, line -> "${lyricsInstanceKey}_${index}_${line.startTimeMs}_${line.text.hashCode()}" },
@@ -685,9 +691,10 @@ private fun IntroCountdownItem(
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
-    val isDot1Active by remember(introDurationMs) { derivedStateOf { progressProvider() >= 0L } }
-    val isDot2Active by remember(introDurationMs) { derivedStateOf { progressProvider() >= introDurationMs / 3 } }
-    val isDot3Active by remember(introDurationMs) { derivedStateOf { progressProvider() >= (2 * introDurationMs) / 3 } }
+    val latestProgress by rememberUpdatedState(progressProvider)
+    val isDot1Active by remember(introDurationMs) { derivedStateOf { latestProgress() >= 0L } }
+    val isDot2Active by remember(introDurationMs) { derivedStateOf { latestProgress() >= introDurationMs / 3 } }
+    val isDot3Active by remember(introDurationMs) { derivedStateOf { latestProgress() >= (2 * introDurationMs) / 3 } }
 
     Box(
         modifier = modifier
@@ -719,11 +726,16 @@ private fun InterludeDotsItem(
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
+    val latestProgress by rememberUpdatedState(progressProvider)
     val duration = (interludeEndMs - interludeStartMs).coerceAtLeast(1L)
-    val progress by remember(interludeStartMs, interludeEndMs) {
-        derivedStateOf {
-            ((progressProvider() - interludeStartMs).toFloat() / duration.toFloat()).coerceIn(0f, 1f)
-        }
+    val dot1Active by remember(interludeStartMs, duration) {
+        derivedStateOf { (latestProgress() - interludeStartMs) >= duration * 0.25f }
+    }
+    val dot2Active by remember(interludeStartMs, duration) {
+        derivedStateOf { (latestProgress() - interludeStartMs) >= duration * 0.50f }
+    }
+    val dot3Active by remember(interludeStartMs, duration) {
+        derivedStateOf { (latestProgress() - interludeStartMs) >= duration * 0.75f }
     }
 
     Box(
@@ -740,9 +752,9 @@ private fun InterludeDotsItem(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(24.dp),
         ) {
-            PulsingGlowDot(isActive = isActive && progress >= 0.25f, activeColor = Color.White, isLooping = true, staggerDelay = 0)
-            PulsingGlowDot(isActive = isActive && progress >= 0.50f, activeColor = Color.White, isLooping = true, staggerDelay = 200)
-            PulsingGlowDot(isActive = isActive && progress >= 0.75f, activeColor = Color.White, isLooping = true, staggerDelay = 400)
+            PulsingGlowDot(isActive = isActive && dot1Active, activeColor = Color.White, isLooping = true, staggerDelay = 0)
+            PulsingGlowDot(isActive = isActive && dot2Active, activeColor = Color.White, isLooping = true, staggerDelay = 200)
+            PulsingGlowDot(isActive = isActive && dot3Active, activeColor = Color.White, isLooping = true, staggerDelay = 400)
         }
     }
 }
@@ -773,17 +785,13 @@ private fun PulsingGlowDot(
         }
     }
 
-    val t = jumpProgress.value
-    val gracefulCurve = 16f * t * t * (1f - t) * (1f - t)
-    val jumpY = -12f * gracefulCurve * visualSettings.jumpStrength.coerceIn(0.25f, 2.5f)
-
-    val glowEntrance by animateFloatAsState(
+    val glowEntrance = animateFloatAsState(
         targetValue = if (isActive) 1f else 0f,
         animationSpec = tween(durationMillis = 800, easing = AppleSmooth),
         label = "dotGlowEntrance",
     )
 
-    val alpha by animateFloatAsState(
+    val alpha = animateFloatAsState(
         targetValue = if (isActive) 1.0f else 0.35f,
         animationSpec = tween(durationMillis = 900, easing = AppleSmooth),
         label = "dotAlpha",
@@ -792,6 +800,12 @@ private fun PulsingGlowDot(
     val glowIntensity = visualSettings.glowIntensity
     val glowRadius = visualSettings.glowRadius
     val lyricsSize = visualSettings.lyricsSize
+    val jumpStrength = visualSettings.jumpStrength.coerceIn(0.25f, 2.5f)
+    val glowPaint = remember { Paint().asFrameworkPaint().apply { isAntiAlias = true } }
+    val blurRadius = remember(glowIntensity, glowRadius, lyricsSize) {
+        (15f * glowIntensity * glowRadius * lyricsSize).coerceIn(1f, 45f)
+    }
+    val blurFilter = remember(blurRadius) { BlurMaskFilter(blurRadius, BlurMaskFilter.Blur.NORMAL) }
 
     Box(
         modifier = Modifier.size(13.dp),
@@ -801,27 +815,29 @@ private fun PulsingGlowDot(
             modifier = Modifier
                 .requiredSize(61.dp)
                 .graphicsLayer {
-                    translationY = jumpY
-                    this.alpha = alpha
+                    val t = jumpProgress.value
+                    val gracefulCurve = 16f * t * t * (1f - t) * (1f - t)
+                    translationY = -12f * gracefulCurve * jumpStrength
+                    this.alpha = alpha.value
                 }
                 .drawBehind {
                     val center = Offset(size.width / 2f, size.height / 2f)
                     val coreRadius = 13.dp.toPx() / 2f
+                    val entrance = glowEntrance.value
 
-                    if (glowEntrance > 0.01f && glowIntensity > 0f && glowRadius > 0f) {
-                        val blurRadius = (15f * glowIntensity * glowRadius * lyricsSize).coerceIn(1f, 45f)
+                    if (entrance > 0.01f && glowIntensity > 0f && glowRadius > 0f) {
+                        val t = jumpProgress.value
+                        val gracefulCurve = 16f * t * t * (1f - t) * (1f - t)
                         drawIntoCanvas { canvas ->
-                            val paint = Paint().asFrameworkPaint().apply {
-                                color = activeColor.toArgb()
-                                val pulse = 0.85f + (0.15f * gracefulCurve)
-                                setAlpha((255 * 0.75f * glowIntensity * glowEntrance * pulse).toInt().coerceIn(0, 255))
-                                maskFilter = BlurMaskFilter(blurRadius, BlurMaskFilter.Blur.NORMAL)
-                            }
+                            glowPaint.color = activeColor.toArgb()
+                            val pulse = 0.85f + (0.15f * gracefulCurve)
+                            glowPaint.alpha = (255 * 0.75f * glowIntensity * entrance * pulse).toInt().coerceIn(0, 255)
+                            glowPaint.maskFilter = blurFilter
                             canvas.nativeCanvas.drawCircle(
                                 center.x,
                                 center.y,
                                 coreRadius + (blurRadius / 4f),
-                                paint,
+                                glowPaint,
                             )
                         }
                     }
@@ -1066,12 +1082,17 @@ private fun LyricLineItem(
                 val startMs = line.startTimeMs ?: 0L
                 val endMs = line.endTimeMs ?: nextLineStartMs ?: (startMs + 4_000L)
                 val duration = (endMs - startMs).coerceAtLeast(1L)
-                val progress by remember(startMs, endMs) {
-                    derivedStateOf {
-                        ((progressProvider() - startMs).toFloat() / duration.toFloat()).coerceIn(0f, 1f)
-                    }
+                val latestProgress by rememberUpdatedState(progressProvider)
+                val dot1Active by remember(startMs, duration) {
+                    derivedStateOf { (latestProgress() - startMs) >= duration * 0.25f }
                 }
-                val dotGroupScale by animateFloatAsState(
+                val dot2Active by remember(startMs, duration) {
+                    derivedStateOf { (latestProgress() - startMs) >= duration * 0.50f }
+                }
+                val dot3Active by remember(startMs, duration) {
+                    derivedStateOf { (latestProgress() - startMs) >= duration * 0.75f }
+                }
+                val dotGroupScale = animateFloatAsState(
                     targetValue = if (isActive) 1f else 0f,
                     animationSpec = if (isActive) {
                         tween(durationMillis = 600, easing = AppleSmooth)
@@ -1085,14 +1106,15 @@ private fun LyricLineItem(
                     horizontalArrangement = Arrangement.spacedBy(24.dp),
                     modifier = Modifier
                         .graphicsLayer {
-                            scaleX = dotGroupScale
-                            scaleY = dotGroupScale
+                            val s = dotGroupScale.value
+                            scaleX = s
+                            scaleY = s
                         }
                         .padding(vertical = 12.dp),
                 ) {
-                    PulsingGlowDot(isActive = isActive && progress >= 0.25f, activeColor = Color.White, isLooping = true, staggerDelay = 0)
-                    PulsingGlowDot(isActive = isActive && progress >= 0.50f, activeColor = Color.White, isLooping = true, staggerDelay = 200)
-                    PulsingGlowDot(isActive = isActive && progress >= 0.75f, activeColor = Color.White, isLooping = true, staggerDelay = 400)
+                    PulsingGlowDot(isActive = isActive && dot1Active, activeColor = Color.White, isLooping = true, staggerDelay = 0)
+                    PulsingGlowDot(isActive = isActive && dot2Active, activeColor = Color.White, isLooping = true, staggerDelay = 200)
+                    PulsingGlowDot(isActive = isActive && dot3Active, activeColor = Color.White, isLooping = true, staggerDelay = 400)
                 }
             } else {
                 val shadowBlur = (if (isBg) 8f else 10f) * visualSettings.glowIntensity * visualSettings.glowRadius * visualSettings.lyricsSize
@@ -1445,6 +1467,8 @@ class LyricSpring(initial: Float, private val frequency: Float, private val damp
         }
     }
 
+    fun isSettled(): Boolean = abs(position - goal) < 1e-4f && abs(velocity) < 1e-4f
+
     fun step(dt: Float): Float {
         if (dt <= 0f) return position
         val w = frequency * 2f * Math.PI.toFloat()
@@ -1487,11 +1511,15 @@ class GlyphAnimState(initialScale: Float, initialYOffset: Float) {
     val gradient = mutableFloatStateOf(GRADIENT_REST)
 }
 
+private val LocalLyricsPlaying = compositionLocalOf { true }
+
 // Tuned Lyricofy spring parameters: smoother, creamier settle
 private class GlyphSprings(scale: Float, yOffset: Float, glow: Float) {
     val scale = LyricSpring(scale, 0.70f, 0.75f)
     val yOffset = LyricSpring(yOffset, 1.10f, 0.60f)
     val glow = LyricSpring(glow, 0.90f, 0.70f)
+
+    fun isSettled(): Boolean = scale.isSettled() && yOffset.isSettled() && glow.isSettled()
 }
 
 private fun phaseOf(now: Long, start: Long, end: Long): Int = when {
@@ -1718,19 +1746,22 @@ private fun KaraokePlainWord(
         }
     }
     val progress by rememberUpdatedState(progressProvider)
+    val isPlaying = LocalLyricsPlaying.current
 
-    LaunchedEffect(word) {
-        val springs = GlyphSprings(WordScaleSpline.at(0f), WordYOffsetSpline.at(0f), GlowSpline.at(0f))
+    LaunchedEffect(word, isPlaying) {
+        val springs = GlyphSprings(anim.scale.floatValue, anim.yOffset.floatValue, anim.glow.floatValue)
         var last = 0L
         while (true) {
+            var settledPhase = -1
             withFrameNanos { nanos ->
                 val first = last == 0L
                 val dt = if (first) 0f else ((nanos - last) / 1_000_000_000f).coerceAtMost(0.05f)
                 last = nanos
 
                 val now = progress()
+                val phase = phaseOf(now, word.startMs, word.endMs)
                 val pct = progressOf(now, word.startMs, word.endMs)
-                val at = when (phaseOf(now, word.startMs, word.endMs)) {
+                val at = when (phase) {
                     0 -> 0f
                     2 -> 1f
                     else -> pct
@@ -1742,7 +1773,7 @@ private fun KaraokePlainWord(
                 val nextScale = springs.scale.step(dt)
                 val nextY = springs.yOffset.step(dt)
                 val nextGlow = springs.glow.step(dt)
-                val nextGrad = when (phaseOf(now, word.startMs, word.endMs)) {
+                val nextGrad = when (phase) {
                     0 -> GRADIENT_REST
                     2 -> 1f
                     else -> GRADIENT_REST + 1.2f * pct
@@ -1751,6 +1782,16 @@ private fun KaraokePlainWord(
                 if (abs(anim.yOffset.floatValue - nextY) > 1e-4f) anim.yOffset.floatValue = nextY
                 if (abs(anim.glow.floatValue - nextGlow) > 1e-4f) anim.glow.floatValue = nextGlow
                 if (abs(anim.gradient.floatValue - nextGrad) > 1e-4f) anim.gradient.floatValue = nextGrad
+                if (springs.isSettled() && (phase != 1 || !isPlaying)) {
+                    settledPhase = phase
+                }
+            }
+            if (settledPhase != -1) {
+                val parkedAt = progress()
+                snapshotFlow { progress() }.first { now ->
+                    if (!isPlaying) now != parkedAt else phaseOf(now, word.startMs, word.endMs) != settledPhase
+                }
+                last = 0L
             }
         }
     }
@@ -1827,11 +1868,13 @@ private fun KaraokeLetterGroup(
         }
     }
     val progress by rememberUpdatedState(progressProvider)
+    val isPlaying = LocalLyricsPlaying.current
 
-    LaunchedEffect(charTimings) {
-        val wordSprings = GlyphSprings(WordScaleSpline.at(0f), WordYOffsetSpline.at(0f), GlowSpline.at(0f))
-        val letterSprings = charTimings.map {
-            GlyphSprings(LetterScaleSpline.at(0f), LetterYOffsetSpline.at(0f), GlowSpline.at(0f))
+    LaunchedEffect(charTimings, isPlaying) {
+        val wordSprings = GlyphSprings(wordAnim.scale.floatValue, wordAnim.yOffset.floatValue, wordAnim.glow.floatValue)
+        val letterSprings = charTimings.indices.map { idx ->
+            val la = letterAnims[idx]
+            GlyphSprings(la.scale.floatValue, la.yOffset.floatValue, la.glow.floatValue)
         }
         val restScale = LetterScaleSpline.at(0f)
         val restY = LetterYOffsetSpline.at(0f)
@@ -1839,6 +1882,7 @@ private fun KaraokeLetterGroup(
         var last = 0L
 
         while (true) {
+            var settledPhase = -1
             withFrameNanos { nanos ->
                 val first = last == 0L
                 val dt = if (first) 0f else ((nanos - last) / 1_000_000_000f).coerceAtMost(0.05f)
@@ -1871,6 +1915,7 @@ private fun KaraokeLetterGroup(
                     }
                 }
 
+                var allLettersSettled = true
                 for (k in charTimings.indices) {
                     val t = charTimings[k]
                     if (t.isWhitespace) continue
@@ -1930,7 +1975,18 @@ private fun KaraokeLetterGroup(
                     if (abs(anim.yOffset.floatValue - nextY) > 1e-4f) anim.yOffset.floatValue = nextY
                     if (abs(anim.glow.floatValue - nextGlow) > 1e-4f) anim.glow.floatValue = nextGlow
                     if (abs(anim.gradient.floatValue - tGrad) > 1e-4f) anim.gradient.floatValue = tGrad
+                    if (!springs.isSettled()) allLettersSettled = false
                 }
+                if (wordSprings.isSettled() && allLettersSettled && (wordPhase != 1 || !isPlaying)) {
+                    settledPhase = wordPhase
+                }
+            }
+            if (settledPhase != -1) {
+                val parkedAt = progress()
+                snapshotFlow { progress() }.first { now ->
+                    if (!isPlaying) now != parkedAt else phaseOf(now, word.startMs, word.endMs) != settledPhase
+                }
+                last = 0L
             }
         }
     }

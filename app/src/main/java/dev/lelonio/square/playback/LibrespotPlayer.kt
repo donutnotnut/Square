@@ -343,10 +343,13 @@ class LibrespotPlayer(
     /** The pair the engine was last given a mix transition for, "" for none. */
     private var mixPlanFor: String? = null
 
+    private val mixListener: () -> Unit = { handler.post { if (!released) followMix() } }
+    private val rebuiltListener: () -> Unit = { handler.post { handBackAfterReconnect() } }
+
     init {
         // A mix switched on, off, or read late: the plan is worked out again
         // on this player's own thread.
-        Mixes.onChange = { handler.post { if (!released) followMix() } }
+        Mixes.onChange = mixListener
     }
 
     fun showRemote(playback: dev.lelonio.square.data.RemotePlayback?) {
@@ -385,7 +388,7 @@ class LibrespotPlayer(
         remoteVolumeShown = target
         remoteVolumeAt = System.currentTimeMillis()
         handler.postDelayed({
-            if (System.currentTimeMillis() - remoteVolumeAt >= REMOTE_VOLUME_HOLD_MS) {
+            if (!released && System.currentTimeMillis() - remoteVolumeAt >= REMOTE_VOLUME_HOLD_MS) {
                 remoteVolumeShown = null
                 invalidateState()
             }
@@ -588,11 +591,17 @@ class LibrespotPlayer(
      * playback is genuinely beyond the app's reach.
      */
     private fun engine(what: String, command: () -> Unit) {
-        if (commands.isShutdown) return
-        commands.execute {
-            if (released) return@execute
-            runCatching(command)
-                .onFailure { android.util.Log.e("SquarePlayer", "$what did not reach the engine", it) }
+        if (released || commands.isShutdown) return
+        runCatching {
+            commands.execute {
+                if (released) return@execute
+                runCatching(command)
+                    .onFailure { android.util.Log.e("SquarePlayer", "$what did not reach the engine", it) }
+            }
+        }.onFailure {
+            if (it !is java.util.concurrent.RejectedExecutionException) {
+                android.util.Log.e("SquarePlayer", "$what could not be queued", it)
+            }
         }
     }
 
@@ -718,9 +727,7 @@ class LibrespotPlayer(
         // And after a quick drop that never went offline: the keeper rebuilt
         // the session beside the song still playing, and the song carries on
         // on the new player from where it got to.
-        dev.lelonio.square.playback.SessionKeeper.onRebuilt = {
-            handler.post { handBackAfterReconnect() }
-        }
+        dev.lelonio.square.playback.SessionKeeper.onRebuilt = rebuiltListener
     }
 
     /** When the queue was last handed back after a reconnection; see [handBackAfterReconnect]. */
@@ -1765,16 +1772,21 @@ class LibrespotPlayer(
         if (dev.lelonio.square.data.RemoteConnect.resumeHereHandler === resumeHereHandler) {
             dev.lelonio.square.data.RemoteConnect.resumeHereHandler = null
         }
+        if (Mixes.onChange === mixListener) {
+            Mixes.onChange = null
+        }
         watch.cancel()
-        handler.removeCallbacks(sessionWatch)
-        if (dev.lelonio.square.playback.SessionKeeper.onRebuilt != null) {
+        handler.removeCallbacksAndMessages(null)
+        if (dev.lelonio.square.playback.SessionKeeper.onRebuilt === rebuiltListener) {
             dev.lelonio.square.playback.SessionKeeper.onRebuilt = null
         }
         resetTrackRequests()
         focus.release()
         commands.shutdownNow()
-        runCatching { NativeBridge.shutdown() }
-            .onFailure { android.util.Log.e("SquarePlayer", "shutdown did not reach the engine", it) }
+        kotlin.concurrent.thread(name = "librespot-shutdown") {
+            runCatching { NativeBridge.shutdown() }
+                .onFailure { android.util.Log.e("SquarePlayer", "shutdown did not reach the engine", it) }
+        }
         return Futures.immediateVoidFuture()
     }
 

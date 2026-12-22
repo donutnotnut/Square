@@ -351,10 +351,12 @@ object SoloistAudio {
             } catch (t: Throwable) {
                 Log.e(TAG, "reader failed", t)
             } finally {
-                output.stop()
-                synchronized(gate) { needsStart = true }
-                gapOpen = true
-                reader = null
+                if (reader === Thread.currentThread()) {
+                    output.stop()
+                    synchronized(gate) { needsStart = true }
+                    gapOpen = true
+                    reader = null
+                }
             }
         }
     }
@@ -381,9 +383,19 @@ object SoloistAudio {
         return out
     }
 
+    private fun discardBytes(input: DataInputStream, count: Int, scratch: ByteArray) {
+        var remaining = count
+        while (remaining > 0) {
+            val chunk = minOf(remaining, scratch.size)
+            input.readFully(scratch, 0, chunk)
+            remaining -= chunk
+        }
+    }
+
     private fun pump(input: DataInputStream, output: dev.lelonio.square.playback.AudioOutput) {
         val head = ByteArray(12)
         var bytes = ByteArray(1 shl 16)
+        val discardBuf = ByteArray(1 shl 14)
         var direct = ByteBuffer.allocateDirect(1 shl 16)
         var rate = 44100
         var channels = 2
@@ -415,8 +427,9 @@ object SoloistAudio {
                 'A' -> {
                     // Let go of for another player: thrown away, not queued
                     // in the stopped output to be heard when it starts again.
+                    // Must read instead of skipBytes(): lseek on a POSIX FIFO fails with ESPIPE.
                     if (letGo) {
-                        input.skipBytes(length)
+                        discardBytes(input, length, discardBuf)
                         continue
                     }
                     if (length > bytes.size) {
@@ -520,7 +533,7 @@ object SoloistAudio {
                         aheadAt = android.os.SystemClock.elapsedRealtime()
                     }
                 }
-                else -> input.skipBytes(length)
+                else -> discardBytes(input, length, discardBuf)
             }
         }
     }

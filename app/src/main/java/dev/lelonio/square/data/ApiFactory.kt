@@ -254,7 +254,7 @@ object ApiFactory {
                 // If 401 Unauthorized, try forcing an immediate refresh on this token store once
                 if (response.code == 401 && candidate.store != null) {
                     val refreshed = runCatching {
-                        runBlocking { candidate.store.forceRefresh() }
+                        runBlocking { candidate.store.forceRefresh(failedToken = token) }
                     }.getOrNull()
                     if (refreshed != null) {
                         response.close()

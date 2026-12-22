@@ -32,8 +32,40 @@ object HiFi {
     @Volatile
     private var chosen: Pair<Int, AudioMixerAttributes>? = null
 
+    /** Cached decision for (deviceGeneration, sampleRate, channels) -> encoding so PCM writes do zero Binder IPC. */
+    @Volatile
+    private var cachedKey: Long = Long.MIN_VALUE
+    @Volatile
+    private var cachedEncoding: Int = AudioFormat.ENCODING_PCM_FLOAT
+    private val deviceGeneration = java.util.concurrent.atomic.AtomicInteger(0)
+    @Volatile
+    private var callbackRegistered = false
+
+    private val deviceCallback = object : android.media.AudioDeviceCallback() {
+        override fun onAudioDevicesAdded(addedDevices: Array<out AudioDeviceInfo>?) {
+            deviceGeneration.incrementAndGet()
+            cachedKey = Long.MIN_VALUE
+        }
+        override fun onAudioDevicesRemoved(removedDevices: Array<out AudioDeviceInfo>?) {
+            deviceGeneration.incrementAndGet()
+            cachedKey = Long.MIN_VALUE
+        }
+    }
+
     fun init(context: Context) {
-        app = context.applicationContext
+        val appCtx = context.applicationContext
+        app = appCtx
+        if (!callbackRegistered && Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+            synchronized(this) {
+                if (!callbackRegistered) {
+                    appCtx.getSystemService(AudioManager::class.java)?.registerAudioDeviceCallback(
+                        deviceCallback,
+                        android.os.Handler(android.os.Looper.getMainLooper()),
+                    )
+                    callbackRegistered = true
+                }
+            }
+        }
     }
 
     private val media: AudioAttributes = AudioAttributes.Builder()
@@ -44,6 +76,9 @@ object HiFi {
     /** The encoding to write a stream of this rate and channel count in. */
     fun encodingFor(sampleRate: Int, channels: Int): Int {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.UPSIDE_DOWN_CAKE) return AudioFormat.ENCODING_PCM_FLOAT
+        val gen = deviceGeneration.get()
+        val key = (gen.toLong() shl 32) or ((sampleRate.toLong() and 0xFFFFFFL) shl 8) or (channels.toLong() and 0xFFL)
+        if (cachedKey == key) return cachedEncoding
         val context = app ?: return AudioFormat.ENCODING_PCM_FLOAT
         val audio = context.getSystemService(AudioManager::class.java) ?: return AudioFormat.ENCODING_PCM_FLOAT
         val dac = audio.getDevices(AudioManager.GET_DEVICES_OUTPUTS).firstOrNull {
@@ -51,10 +86,14 @@ object HiFi {
         }
         if (dac == null) {
             release()
+            cachedEncoding = AudioFormat.ENCODING_PCM_FLOAT
+            cachedKey = key
             return AudioFormat.ENCODING_PCM_FLOAT
         }
         chosen?.let { (device, mixer) ->
             if (device == dac.id && mixer.format.sampleRate == sampleRate && mixer.format.channelCount == channels) {
+                cachedEncoding = mixer.format.encoding
+                cachedKey = key
                 return mixer.format.encoding
             }
         }
@@ -69,19 +108,28 @@ object HiFi {
         if (mixer == null) {
             Log.i(TAG, "${dac.productName}: no bit-perfect mode at $sampleRate Hz, $channels ch; float through the mixer")
             release()
+            cachedEncoding = AudioFormat.ENCODING_PCM_FLOAT
+            cachedKey = key
             return AudioFormat.ENCODING_PCM_FLOAT
         }
         val set = runCatching { audio.setPreferredMixerAttributes(media, dac, mixer) }
             .onFailure { Log.w(TAG, "bit-perfect refused: ${it.message}") }
             .getOrDefault(false)
-        if (!set) return AudioFormat.ENCODING_PCM_FLOAT
+        if (!set) {
+            cachedEncoding = AudioFormat.ENCODING_PCM_FLOAT
+            cachedKey = key
+            return AudioFormat.ENCODING_PCM_FLOAT
+        }
         chosen = dac.id to mixer
+        cachedEncoding = mixer.format.encoding
+        cachedKey = key
         Log.i(TAG, "${dac.productName}: bit-perfect, $sampleRate Hz, encoding ${mixer.format.encoding}")
         return mixer.format.encoding
     }
 
     /** Hands the DAC back to Android's mixer: an effect is on, or the DAC is gone. */
     fun release() {
+        cachedKey = Long.MIN_VALUE
         val (device, _) = chosen ?: return
         chosen = null
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.UPSIDE_DOWN_CAKE) return

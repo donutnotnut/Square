@@ -56,9 +56,12 @@ class PlaybackStore(context: Context) {
         val trimmed = if (state.shuffleOrder != null || state.tracks.size <= MAX_TRACKS) {
             state
         } else {
+            val clampedIndex = state.index.coerceIn(0, state.tracks.lastIndex)
+            val start = (clampedIndex - MAX_TRACKS / 2)
+                .coerceIn(0, state.tracks.size - MAX_TRACKS)
             state.copy(
-                tracks = state.tracks.take(MAX_TRACKS),
-                index = state.index.coerceIn(0, MAX_TRACKS - 1),
+                tracks = state.tracks.subList(start, start + MAX_TRACKS),
+                index = clampedIndex - start,
             )
         }
         prefs.edit()

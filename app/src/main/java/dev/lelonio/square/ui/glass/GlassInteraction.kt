@@ -172,6 +172,12 @@ class GlassPressState internal constructor(
     private var raw = Offset.Zero
     private var engaged = false
 
+    private val glowPaint = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply {
+        xfermode = android.graphics.PorterDuffXfermode(android.graphics.PorterDuff.Mode.ADD)
+    }
+    private var cachedBlurSigma = Float.NaN
+    private var cachedBlurFilter: android.graphics.BlurMaskFilter? = null
+
     /** Where the finger is on the surface, in its own pixels. */
     val touchPosition: Offset get() = glowPosition
 
@@ -401,8 +407,7 @@ class GlassPressState internal constructor(
         val c = color.copy(alpha = alpha.coerceIn(0f, 1f))
         val center = glowPosition
         drawIntoCanvas { canvas ->
-            val paint = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG)
-            paint.shader = android.graphics.RadialGradient(
+            glowPaint.shader = android.graphics.RadialGradient(
                 center.x,
                 center.y,
                 r,
@@ -410,14 +415,21 @@ class GlassPressState internal constructor(
                 floatArrayOf(0f, 1f),
                 android.graphics.Shader.TileMode.CLAMP,
             )
-            paint.xfermode = android.graphics.PorterDuffXfermode(android.graphics.PorterDuff.Mode.ADD)
             if (blurSigmaDp > 0f && android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.P) {
-                paint.maskFilter = android.graphics.BlurMaskFilter(
-                    dev.lelonio.square.ui.glass.morph.blurRadiusForSigma(blurSigmaDp * density),
-                    android.graphics.BlurMaskFilter.Blur.NORMAL,
-                )
+                if (cachedBlurSigma != blurSigmaDp) {
+                    cachedBlurSigma = blurSigmaDp
+                    val blurRadius = dev.lelonio.square.ui.glass.morph.blurRadiusForSigma(blurSigmaDp * density)
+                    cachedBlurFilter = if (blurRadius > 0f) {
+                        android.graphics.BlurMaskFilter(blurRadius, android.graphics.BlurMaskFilter.Blur.NORMAL)
+                    } else {
+                        null
+                    }
+                }
+                glowPaint.maskFilter = cachedBlurFilter
+            } else {
+                glowPaint.maskFilter = null
             }
-            canvas.nativeCanvas.drawCircle(center.x, center.y, r, paint)
+            canvas.nativeCanvas.drawCircle(center.x, center.y, r, glowPaint)
         }
     }
 

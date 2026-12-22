@@ -12,11 +12,13 @@ package dev.lelonio.square.ui.glass.backdrop.backdrops
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.remember
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.GraphicsLayerScope
 import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.layout.LayoutCoordinates
 import androidx.compose.ui.unit.Density
 import dev.lelonio.square.ui.glass.backdrop.Backdrop
+import dev.lelonio.square.ui.glass.backdrop.VersionedBackdrop
 
 @Composable
 fun rememberBackdrop(
@@ -32,9 +34,14 @@ fun rememberBackdrop(
 private class Backdrop(
     val backdrop: Backdrop,
     val onDraw: DrawScope.(drawBackdrop: DrawScope.() -> Unit) -> Unit
-) : Backdrop {
+) : VersionedBackdrop {
 
     override val isCoordinatesDependent: Boolean = backdrop.isCoordinatesDependent
+
+    override fun currentVersion(): Int? = (backdrop as? VersionedBackdrop)?.currentVersion()
+
+    override fun relativeOffset(selfCoordinates: LayoutCoordinates): Offset? =
+        (backdrop as? VersionedBackdrop)?.relativeOffset(selfCoordinates)
 
     override fun DrawScope.drawBackdrop(
         density: Density,

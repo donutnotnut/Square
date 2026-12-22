@@ -35,13 +35,22 @@ object FrameRate {
     private val holders = HashSet<String>()
     private var applied = false
 
+    private val mainHandler = android.os.Handler(android.os.Looper.getMainLooper())
+
     /** Off from adb in dev builds, to compare; see SquareApplication. */
     @Volatile
     var enabled = false
         set(value) {
             field = value
-            applied = !value
-            apply()
+            if (android.os.Looper.myLooper() == android.os.Looper.getMainLooper()) {
+                applied = !value
+                apply()
+            } else {
+                mainHandler.post {
+                    applied = !field
+                    apply()
+                }
+            }
         }
 
     /** Whether the plain film stands in for glass while things move; off, see SquareApplication. */

@@ -33,7 +33,10 @@ class AudioFocusController(
     /** True when we paused ourselves and should resume once focus returns. */
     private var pausedByFocusLoss = false
     private var holdsFocus = false
+    private var ducked = false
     private var noisyReceiverRegistered = false
+
+    private val main = android.os.Handler(android.os.Looper.getMainLooper())
 
     private val request = AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN)
         .setAudioAttributes(
@@ -48,10 +51,8 @@ class AudioFocusController(
         // the system's own ducking does not reach, so a song ducked by the
         // system came back as mostly room. Ducking here lowers both.
         .setWillPauseWhenDucked(true)
-        .setOnAudioFocusChangeListener(::onFocusChange)
+        .setOnAudioFocusChangeListener(::onFocusChange, main)
         .build()
-
-    private val main = android.os.Handler(android.os.Looper.getMainLooper())
 
     /** The focus still elsewhere after the grace: stopped, to resume on its return. */
     private val pauseAfterGrace = Runnable {
@@ -59,7 +60,10 @@ class AudioFocusController(
         pausedByFocusLoss = true
         onPause()
         // After the pause, so the music does not come back up before it stops.
-        onDuck(false)
+        if (ducked) {
+            ducked = false
+            onDuck(false)
+        }
     }
 
     private fun inCall(): Boolean = when (audioManager.mode) {
@@ -128,6 +132,10 @@ class AudioFocusController(
     /** Release focus when playback stops or the user pauses. */
     fun abandonFocus() {
         main.removeCallbacks(pauseAfterGrace)
+        if (ducked) {
+            ducked = false
+            onDuck(false)
+        }
         if (!holdsFocus) return
         audioManager.abandonAudioFocusRequest(request)
         holdsFocus = false
@@ -142,7 +150,10 @@ class AudioFocusController(
                 // A notification that asked for the whole output and gave it
                 // back inside the grace below: the music was only lowered.
                 main.removeCallbacks(pauseAfterGrace)
-                onDuck(false)
+                if (ducked) {
+                    ducked = false
+                    onDuck(false)
+                }
                 if (pausedByFocusLoss) {
                     pausedByFocusLoss = false
                     onResume()
@@ -181,12 +192,16 @@ class AudioFocusController(
                     onPause()
                 } else {
                     android.util.Log.i("SquareFocus", "focus lost for a while: lowered")
+                    ducked = true
                     onDuck(true)
                     main.postDelayed(pauseAfterGrace, TRANSIENT_GRACE_MS)
                 }
             }
 
-            AudioManager.AUDIOFOCUS_LOSS_TRANSIENT_CAN_DUCK -> onDuck(true)
+            AudioManager.AUDIOFOCUS_LOSS_TRANSIENT_CAN_DUCK -> {
+                ducked = true
+                onDuck(true)
+            }
         }
     }
 

@@ -47,8 +47,11 @@ internal class MdxNet(private val model: VocalModel) : VocalNet {
 
     private val packed = FloatArray(4 * bins * block)
     private val planar = FloatArray(4 * bins * block)
+    private val runLock = Any()
+    @Volatile private var closed = false
 
-    override fun vocals(frames: FloatArray): FloatArray? {
+    override fun vocals(frames: FloatArray): FloatArray? = synchronized(runLock) {
+        if (closed) return@synchronized null
         // The GPU's layout: bin, then frame, then the four parts.
         for (t in 0 until block) {
             for (c in 0 until 4) {
@@ -56,14 +59,20 @@ internal class MdxNet(private val model: VocalModel) : VocalNet {
                 for (f in 0 until bins) packed[(f * block + t) * 4 + c] = frames[from + f]
             }
         }
-        val out = model.run(packed) ?: return null
+        val out = model.run(packed) ?: return@synchronized null
         for (t in 0 until block) {
             for (c in 0 until 4) {
                 val to = (t * 4 + c) * bins
                 for (f in 0 until bins) planar[to + f] = out[(f * block + t) * 4 + c]
             }
         }
-        return planar
+        planar
+    }
+
+    override fun close() = synchronized(runLock) {
+        if (closed) return
+        closed = true
+        model.close()
     }
 }
 
@@ -97,56 +106,65 @@ internal class SpleeterNet private constructor(
     /** Channel, then frame, then bin, as both models take and give it. */
     private val magnitude = FloatArray(2 * block * MODEL_BINS)
     private val planar = FloatArray(4 * bins * block)
+    private val runLock = Any()
+    @Volatile private var closed = false
 
-    override fun vocals(frames: FloatArray): FloatArray? = try {
-        for (c in 0 until 2) {
-            for (t in 0 until block) {
-                val re = (t * 4 + 2 * c) * bins
-                val im = re + bins
-                val to = (c * block + t) * MODEL_BINS
-                for (f in 0 until MODEL_BINS) {
-                    val a = frames[re + f]
-                    val b = frames[im + f]
-                    magnitude[to + f] = kotlin.math.sqrt(a * a + b * b)
+    override fun vocals(frames: FloatArray): FloatArray? = synchronized(runLock) {
+        if (closed) return@synchronized null
+        try {
+            for (c in 0 until 2) {
+                for (t in 0 until block) {
+                    val re = (t * 4 + 2 * c) * bins
+                    val im = re + bins
+                    val to = (c * block + t) * MODEL_BINS
+                    for (f in 0 until MODEL_BINS) {
+                        val a = frames[re + f]
+                        val b = frames[im + f]
+                        magnitude[to + f] = kotlin.math.sqrt(a * a + b * b)
+                    }
                 }
             }
-        }
-        voiceIn[0].writeFloat(magnitude)
-        bandIn[0].writeFloat(magnitude)
-        voice.run(voiceIn, voiceOut)
-        band.run(bandIn, bandOut)
-        val v = voiceOut[0].readFloat()
-        val a = bandOut[0].readFloat()
-        for (c in 0 until 2) {
-            for (t in 0 until block) {
-                val re = (t * 4 + 2 * c) * bins
-                val im = re + bins
-                val from = (c * block + t) * MODEL_BINS
-                var top = 0f
-                for (f in 0 until MODEL_BINS) {
-                    val vv = v[from + f] * v[from + f]
-                    val aa = a[from + f] * a[from + f]
-                    val mask = (vv + EPSILON / 2) / (vv + aa + EPSILON)
-                    if (f >= MODEL_BINS - TOP_BINS) top += mask
-                    planar[re + f] = frames[re + f] * mask
-                    planar[im + f] = frames[im + f] * mask
-                }
-                top /= TOP_BINS
-                for (f in MODEL_BINS until bins) {
-                    planar[re + f] = frames[re + f] * top
-                    planar[im + f] = frames[im + f] * top
+            voiceIn[0].writeFloat(magnitude)
+            bandIn[0].writeFloat(magnitude)
+            voice.run(voiceIn, voiceOut)
+            band.run(bandIn, bandOut)
+            val v = voiceOut[0].readFloat()
+            val a = bandOut[0].readFloat()
+            for (c in 0 until 2) {
+                for (t in 0 until block) {
+                    val re = (t * 4 + 2 * c) * bins
+                    val im = re + bins
+                    val from = (c * block + t) * MODEL_BINS
+                    var top = 0f
+                    for (f in 0 until MODEL_BINS) {
+                        val vv = v[from + f] * v[from + f]
+                        val aa = a[from + f] * a[from + f]
+                        val mask = (vv + EPSILON / 2) / (vv + aa + EPSILON)
+                        if (f >= MODEL_BINS - TOP_BINS) top += mask
+                        planar[re + f] = frames[re + f] * mask
+                        planar[im + f] = frames[im + f] * mask
+                    }
+                    top /= TOP_BINS
+                    for (f in MODEL_BINS until bins) {
+                        planar[re + f] = frames[re + f] * top
+                        planar[im + f] = frames[im + f] * top
+                    }
                 }
             }
+            planar
+        } catch (e: Throwable) {
+            android.util.Log.w("SquareStems", "spleeter failed: $e")
+            null
         }
-        planar
-    } catch (e: Throwable) {
-        android.util.Log.w("SquareStems", "spleeter failed: $e")
-        null
     }
 
     override fun close() {
-        voice.close()
-        band.close()
+        synchronized(runLock) {
+            if (closed) return
+            closed = true
+            runCatching { voice.close() }
+            runCatching { band.close() }
+        }
     }
 
     companion object {
