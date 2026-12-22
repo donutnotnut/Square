@@ -71,6 +71,23 @@ class SoloistPlayer(
     private var localIndex = 0
     private var localPosition = 0L
 
+    /**
+     * Snapshot of Soloist's state at the moment [local] was installed, so a
+     * stale active/playing state left over from a recent Soloist -> librespot
+     * handover is never mistaken for an external play that wipes [local].
+     */
+    private var localBaselineSerial = -1
+    private var localBaselinePlaying = false
+
+    /** True once this player instance has been given or adopted a queue of its own. */
+    private var ownsQueue = false
+
+    private fun noteLocalBaseline() {
+        val cur = SoloistEngine.state.value
+        localBaselineSerial = cur.trackSerial
+        localBaselinePlaying = cur.active && cur.status == "playing"
+    }
+
     /** The play that went out, until Soloist names the song it started. */
     private var sentUri: String? = null
     private var sentContext: String? = null
@@ -446,9 +463,16 @@ class SoloistPlayer(
         // one that then went empty while the new one loaded.
         val playingOurs = sentUri != null &&
             (next.uri == sentUri || (next.trackSerial != sentSerial && next.uri != null && next.contextUri == sentContext))
-        val playingTheirs = sentUri == null && next.status == "playing"
+        // Only treat an unsolicited "playing" state as external takeover if
+        // Soloist actually moved to a new track or freshly started playing
+        // after [local] was set — never from a stale state left over from an
+        // earlier Soloist -> librespot handover while Soloist was still winding down.
+        val freshExternalPlay = next.trackSerial != localBaselineSerial ||
+            (!localBaselinePlaying && next.active && next.status == "playing")
+        val playingTheirs = sentUri == null && !wantPlay && next.status == "playing" && freshExternalPlay
         if (local != null && next.active && next.song != null && (playingOurs || playingTheirs)) {
             // Soloist plays it now: its queue is the one to show.
+            ownsQueue = true
             local = null
             sentUri = null
             fadeBackIn()
@@ -562,6 +586,7 @@ class SoloistPlayer(
         localIndex = from.previous.size
         localPosition = from.anchor?.now() ?: 0
         sentUri = null
+        noteLocalBaseline()
         clearSkip()
     }
 
@@ -972,6 +997,7 @@ class SoloistPlayer(
         }?.let(ContextSort::of)
         val position = localPosition
         val paused = !wantPlay
+        if (!paused) SoloistAudio.reclaim()
         // The same play again a moment later (the queue set and then play
         // pressed, both asking) is the one already on its way.
         val now = System.currentTimeMillis()
@@ -1049,7 +1075,7 @@ class SoloistPlayer(
                 // first. Taken out after the play instead, the queue sent
                 // back had Soloist rebuild the context in the playlist's own
                 // order, not the one the page shows.
-                if (!SoloistEngine.dropOwnLeftovers(null) && SoloistEngine.activate()) {
+                if (SoloistEngine.hasOwnLeftovers() && !SoloistEngine.dropOwnLeftovers(null) && SoloistEngine.activate()) {
                     SoloistEngine.dropOwnLeftovers(null)
                 }
                 val sent = SoloistEngine.playSpotifyContext(contextUri!!, current.mediaId, position, paused, sorting)
@@ -1154,7 +1180,10 @@ class SoloistPlayer(
         }
         if (playWhenReady) focus.requestFocus() else focus.abandonFocus()
         if (!playWhenReady) SoloistAudio.pauseAskedAt = android.os.SystemClock.elapsedRealtime()
-        if (playWhenReady) stoppedForOther = false
+        if (playWhenReady) {
+            stoppedForOther = false
+            SoloistAudio.reclaim()
+        }
         if (!playWhenReady) {
             // Where the listener stopped hearing it, for the play that follows.
             if (local == null && state.song != null && wantPlay) {
@@ -1342,17 +1371,23 @@ class SoloistPlayer(
     }
 
     /**
-     * Whether what this player shows is a queue it was given. A new one shows
-     * whatever the account plays meanwhile, librespot's song included, and
-     * that is no song of its own to hand back.
+     * Whether what this player shows is a queue it was given. A newly built
+     * instance before [handleSetMediaItems] shows whatever the account played
+     * previously (including librespot's song), which must not trigger a handover.
      */
-    val showsOwnQueue: Boolean get() = local != null || sentUri != null
+    val showsOwnQueue: Boolean get() = ownsQueue || local != null || sentUri != null
 
     /** The list to hand to another player at [uri], and where in it [uri] is. */
     fun handOverList(uri: String): Pair<List<MediaItem>, Int>? {
+        val live = if (local == null) soloistItems() else emptyList()
+        val liveAt = live.indexOfFirst { it.mediaId == uri }
         val list = fullList
-        val at = list.indexOfFirst { it.mediaId == uri }
-        return if (at >= 0) list to at else null
+        val fullAt = list.indexOfFirst { it.mediaId == uri }
+        if (fullAt >= 0 && !state.shuffle && !state.smartShuffle && SoloistEngine.queuedByHand.isEmpty()) {
+            return list to fullAt
+        }
+        if (liveAt >= 0) return live to liveAt
+        return if (fullAt >= 0) list to fullAt else null
     }
 
     /** [fullList] with [edit] made to what follows the song Soloist plays. */
@@ -1382,6 +1417,8 @@ class SoloistPlayer(
         localIndex = startIndex.takeIf { it != C.INDEX_UNSET }?.coerceIn(0, maxOf(0, mediaItems.lastIndex)) ?: 0
         localPosition = startPositionMs.takeIf { it != C.TIME_UNSET }?.coerceAtLeast(0) ?: 0
         sentUri = null
+        ownsQueue = true
+        noteLocalBaseline()
         if (wantPlay && sendOrHandOver(mediaItems, localIndex, localPosition)) return done()
         // A song tapped while another plays is a skip by hand like any other,
         // and dissolves out of it the same way.
@@ -1743,6 +1780,11 @@ class SoloistPlayer(
         focus.abandonFocus()
         wantPlay = false
         stoppedForOther = true
+        sendJob?.cancel()
+        sendJob = null
+        waitingToSend?.cancel()
+        waitingToSend = null
+        sentUri = null
         // A play still being asked again gives up: it is retried for several
         // seconds while Soloist's device is being registered, and one that
         // got through after the queue had gone to librespot (a local file, a
@@ -1776,7 +1818,12 @@ class SoloistPlayer(
         // at once, Soloist told the account it was the device playing, and
         // librespot, taking a downloaded song, was made inactive and dropped
         // the song.
-        main.postDelayed({ if (!wantPlay) SoloistEngine.pause() }, STOP_PAUSE_DELAY_MS)
+        main.postDelayed({
+            val soloist = SoloistEngine.state.value
+            if (built == generation && !wantPlay && soloist.active && soloist.playing) {
+                SoloistEngine.pause()
+            }
+        }, STOP_PAUSE_DELAY_MS)
         stoppedAt = android.os.SystemClock.elapsedRealtime()
         return done()
     }
@@ -1792,6 +1839,10 @@ class SoloistPlayer(
 
     override fun handleRelease(): ListenableFuture<*> {
         // As in handleStop: no play of this player's may land after it.
+        sendJob?.cancel()
+        sendJob = null
+        waitingToSend?.cancel()
+        waitingToSend = null
         SoloistEngine.supersedePlays()
         focus.release()
         output.duck(1f)
@@ -2151,6 +2202,8 @@ class SoloistPlayer(
         localIndex = at
         localPosition = account.optLong("positionMs")
         sentUri = null
+        ownsQueue = true
+        noteLocalBaseline()
         invalidateState()
     }
 

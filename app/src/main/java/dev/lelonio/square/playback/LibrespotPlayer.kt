@@ -109,7 +109,12 @@ class LibrespotPlayer(
         audioOutput.finishTrackChange()
     }
 
-    private fun pushQueue(startPlaying: Boolean, positionMs: Int = 0, takeOver: Boolean = false) {
+    private fun pushQueue(
+        startPlaying: Boolean,
+        positionMs: Int = 0,
+        takeOver: Boolean = false,
+        skipFade: Boolean = false,
+    ) {
         val tracks = queue.items.toList()
         if (tracks.isEmpty()) return
         val generation = ++queueLoadGeneration
@@ -127,7 +132,7 @@ class LibrespotPlayer(
         val contextUri = queue.contextUri.orEmpty()
         val djActive = dev.lelonio.square.backend.spotify.SpotifyDj.enabled &&
             dev.lelonio.square.backend.spotify.SpotifyDj.isDj(contextUri)
-        beginTrackFade()
+        if (!skipFade) beginTrackFade()
         withDevice {
             if (generation != queueLoadGeneration) return@withDevice
             waitingToSendLoad = false
@@ -168,19 +173,27 @@ class LibrespotPlayer(
         onResume = { engine("play") { NativeBridge.play() } },
         onDuck = ::applyDuck,
         pauseOnLoss = {
-            !parked && (context.applicationContext as? dev.lelonio.square.SquareApplication)
+            !keepSounding && (context.applicationContext as? dev.lelonio.square.SquareApplication)
                 ?.preferences?.pauseForOtherApps?.value != false
         },
     )
 
     /**
-     * Kept behind another of this app's players (Soloist), its song playing
-     * on until that one is heard and then faded out by the service: the focus
-     * the other one takes is no one else's, and pausing on it cut the song off
-     * where the handover meant to dissolve it.
+     * True while this player is set aside in PlaybackService.parkedSpotify behind
+     * another front player (Soloist, local files, video). While parked, reconnect
+     * hooks, sessionWatch, offline auto-advance, and unknown-track adoption must
+     * never hijack playback or Spotify Connect from the front player.
      */
     @Volatile
     var parked = false
+
+    /**
+     * Kept sounding briefly behind Soloist during an overlap handover until
+     * Soloist's audio is heard: audio-focus loss from Soloist must not cut
+     * the outgoing song off before it dissolves.
+     */
+    @Volatile
+    var keepSounding = false
         set(value) {
             field = value
             NativeBridge.setKeepSounding(value)
@@ -652,7 +665,7 @@ class LibrespotPlayer(
             if (!reconnecting && !OfflineMode.active.value) {
                 refreshConnect()
             }
-            if (!reconnecting && remote == null && !OfflineMode.active.value &&
+            if (!parked && !reconnecting && remote == null && !OfflineMode.active.value &&
                 (playWhenReady || wantPlay) && queue.items.isNotEmpty() && deviceGone
             ) {
                 withDevice {
@@ -721,7 +734,7 @@ class LibrespotPlayer(
      * loading the song twice was a stutter at the very moment it came back.
      */
     private fun handBackAfterReconnect() {
-        if (released || queue.items.isEmpty()) return
+        if (released || parked || queue.items.isEmpty()) return
         val now = android.os.SystemClock.elapsedRealtime()
         if (now - handedBackAt < 3_000L) return
         handedBackAt = now
@@ -1218,6 +1231,7 @@ class LibrespotPlayer(
         startPositionMs: Long,
     ): ListenableFuture<*> {
         resetTrackRequests()
+        if (audioOutput.isDiscarding()) audioOutput.finishTrackChange()
         android.util.Log.i(
             "SquarePlayer",
             "queue set: ${mediaItems.size} items at $startIndex, " +
@@ -1337,6 +1351,67 @@ class LibrespotPlayer(
      * and only the engine's copy went away with its session, so this pushes it
      * again at the position it had reached rather than starting anything over.
      */
+    /**
+     * Atomically accepts a queue handed over from Soloist: preserves the exact
+     * track order and playback modes, reopens any fade gate left closed from an
+     * earlier overlap, and sends a single loadQueue command with [playing]
+     * already applied (avoiding a paused-load -> immediate-play flicker and
+     * skipping the 1.5s Connect takeover wait for locally downloaded tracks).
+     */
+    fun handOverQueue(
+        mediaItems: List<MediaItem>,
+        startIndex: Int,
+        startPositionMs: Long,
+        playing: Boolean,
+        shuffle: Boolean,
+        repeat: @Player.RepeatMode Int,
+        localFile: Boolean,
+    ) {
+        if (released) return
+        parked = false
+        keepSounding = false
+        resetTrackRequests()
+        audioOutput.finishTrackChange()
+        queue.replaceFromMediaItems(mediaItems, startIndex)
+        engineIndex = -1
+        sounding = false
+        shuffleEnabled = shuffle
+        repeatMode = repeat
+        onQueueChanged()
+
+        val first = queue.items.getOrNull(queue.currentIndex)
+        if (first == null) {
+            playbackState = Player.STATE_IDLE
+            playWhenReady = false
+            wantPlay = false
+            invalidateState()
+            return
+        }
+        positionMs = startPositionMs.coerceAtLeast(0L)
+        wantPlay = playing
+        playWhenReady = playing
+        wantedWhenLoadIsSent = playing
+        if (playing) {
+            focus.requestFocus()
+            playbackState = Player.STATE_BUFFERING
+        } else {
+            playbackState = Player.STATE_READY
+        }
+        engine("repeat") {
+            NativeBridge.setRepeat(
+                repeatContext = repeat == Player.REPEAT_MODE_ALL,
+                repeatTrack = repeat == Player.REPEAT_MODE_ONE,
+            )
+        }
+        pushQueue(
+            startPlaying = playing,
+            positionMs = positionMs.toInt(),
+            takeOver = !localFile,
+            skipFade = true,
+        )
+        invalidateState()
+    }
+
     fun reloadQueue(playing: Boolean, positionMs: Long) {
         if (released || queue.items.isEmpty()) return
         engineQueueStale = true
@@ -1798,6 +1873,7 @@ class LibrespotPlayer(
      * silence to do it in anyway.
      */
     private fun takeOverForQueued(): Boolean {
+        if (parked) return false
         val next = queue.currentIndex + 1
         if (!engineQueueStale || next > queue.items.lastIndex) return false
         if (!queue.items[next].queued) return false
@@ -1821,6 +1897,7 @@ class LibrespotPlayer(
      *   plain advance.
      */
     private fun advanceOffline(early: Boolean) {
+        if (parked) return
         val from = queue.currentIndex
         val current = queue.items.getOrNull(from) ?: return
         if (advancedFrom == current.uri) return
@@ -1919,7 +1996,7 @@ class LibrespotPlayer(
         if (uri.isNotEmpty() && (trackConfirmed || type == "loading")) {
             val index = if (targetMatches) queue.currentIndex else
                 queue.nearestIndexOf(uri, engineIndex.takeIf { it >= 0 } ?: queue.currentIndex)
-            if (index < 0 && !pendingTrack &&
+            if (index < 0 && !parked && !pendingTrack &&
                 (type == "playing" || type == "loading") && unknownAsked != uri
             ) {
                 unknownAsked = uri
@@ -1960,7 +2037,7 @@ class LibrespotPlayer(
                 // If the listener pressed pause while this load was still in
                 // flight, honour that pause instead of reactivating AudioTrack
                 // until a later paused event arrives.
-                if (!wantPlay && !playWhenReady && (pendingTrack || loadInFlight)) {
+                if (!wantPlay && !playWhenReady && (parked || pendingTrack || loadInFlight)) {
                     loadInFlight = false
                     playbackState = Player.STATE_READY
                     playWhenReady = false

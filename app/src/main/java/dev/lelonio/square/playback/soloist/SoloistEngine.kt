@@ -1766,6 +1766,10 @@ object SoloistEngine {
 
     private val LEGACY_UID = Regex("sq\\d+")
 
+    /** Whether Soloist's queue may still contain tracks from a Square-managed list. */
+    fun hasOwnLeftovers(): Boolean =
+        ownList.isNotEmpty() || _state.value.upcoming.any(::isOwn)
+
     /**
      * What a list of Square's own left in the queue taken out, once Soloist
      * plays [trackUri]: Spotify keeps the queue ahead of any context, as its

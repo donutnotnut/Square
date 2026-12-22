@@ -212,6 +212,17 @@ object SoloistAudio {
         pauseNow()
     }
 
+    /**
+     * Reclaims Soloist's audio path when a new [SoloistPlayer] takes back
+     * playback after an earlier handover to librespot: stops dropping PCM and
+     * reopens AudioOutput's gate so playback cannot stay silenced waiting for
+     * a flush packet that may not arrive on resume.
+     */
+    fun reclaim() {
+        letGo = false
+        if (output.isDiscarding()) output.finishTrackChange()
+    }
+
     fun pauseNow() {
         val generation = synchronized(gate) {
             if (stopped) return
@@ -241,6 +252,8 @@ object SoloistAudio {
      * under way is waited for, and that at most the fade it is in.
      */
     fun resumeNow() {
+        letGo = false
+        if (output.isDiscarding()) output.finishTrackChange()
         val start = synchronized(gate) {
             if (!stopped) return
             stopped = false

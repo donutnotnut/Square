@@ -190,6 +190,22 @@ class PlaybackService : MediaLibraryService() {
     }
 
     private var engineChange: kotlinx.coroutines.Job? = null
+    private var overlapJob: kotlinx.coroutines.Job? = null
+    private var handoverJob: kotlinx.coroutines.Job? = null
+    private var savingListener: androidx.media3.common.Player.Listener? = null
+
+    private fun detachPlayerListeners(target: androidx.media3.common.Player) {
+        target.removeListener(buttonsListener)
+        savingListener?.let { target.removeListener(it) }
+        savingListener = null
+    }
+
+    private fun cancelPendingHandover() {
+        engineChange?.cancel()
+        engineChange = null
+        overlapJob?.cancel()
+        overlapJob = null
+    }
 
     /**
      * A song ending into one that plays on the other engine: the queue is
@@ -560,17 +576,38 @@ class PlaybackService : MediaLibraryService() {
                     ) {
                         delay(2_000)
                     }
-                    if (playerKind != PlayerKind.SOLOIST) return@collectLatest
+                    if (playerKind != PlayerKind.SOLOIST || handingOver) return@collectLatest
                     android.util.Log.i(TAG, "offline: the queue goes to librespot and the downloads")
                     leftSoloistOffline = true
-                    swapPlayer(PlayerKind.SPOTIFY, restore = true)
+                    val currentUri = player.currentMediaItem?.mediaId
+                    val wasPlaying = player.playWhenReady
+                    val position = player.currentPosition.coerceAtLeast(0L)
+                    val whole = currentUri?.let {
+                        (player as? dev.lelonio.square.playback.soloist.SoloistPlayer)?.handOverList(it)
+                    }
+                    val items = whole?.first ?: (0 until player.mediaItemCount).map(player::getMediaItemAt)
+                    val index = whole?.second ?: player.currentMediaItemIndex.coerceIn(0, maxOf(0, items.lastIndex))
+                    if (items.isNotEmpty()) {
+                        val canPlayOffline = wasPlaying && downloadedHere(items.getOrNull(index)?.mediaId)
+                        handOver(PlayerKind.SPOTIFY, items, index, position, playing = canPlayOffline)
+                    } else {
+                        swapPlayer(PlayerKind.SPOTIFY, restore = true)
+                    }
                 } else if (!offline && leftSoloistOffline) {
                     leftSoloistOffline = false
-                    if (soloistWanted() && playerKind == PlayerKind.SPOTIFY &&
+                    if (soloistWanted() && playerKind == PlayerKind.SPOTIFY && !handingOver &&
                         !downloadedHere(player.currentMediaItem?.mediaId)
                     ) {
                         android.util.Log.i(TAG, "online again: the queue goes back to Soloist")
-                        swapPlayer(PlayerKind.SOLOIST, restore = true)
+                        val wasPlaying = player.playWhenReady
+                        val position = player.currentPosition.coerceAtLeast(0L)
+                        val items = (0 until player.mediaItemCount).map(player::getMediaItemAt)
+                        val index = player.currentMediaItemIndex.coerceIn(0, maxOf(0, items.lastIndex))
+                        if (items.isNotEmpty()) {
+                            handOver(PlayerKind.SOLOIST, items, index, position, playing = wasPlaying)
+                        } else {
+                            swapPlayer(PlayerKind.SOLOIST, restore = true)
+                        }
                     }
                 }
             }
@@ -1028,6 +1065,10 @@ class PlaybackService : MediaLibraryService() {
      */
     suspend fun ensurePlayerFor(firstUri: String?) {
         pendingWebPlayback = null
+        cancelPendingHandover()
+        handoverJob?.cancel()
+        handoverJob = null
+        handingOver = false
         val wanted = if (firstUri != null && dev.lelonio.square.data.LocalLibrary.isLocal(firstUri)) {
             PlayerKind.LOCAL
         } else {
@@ -1174,7 +1215,12 @@ class PlaybackService : MediaLibraryService() {
     ) {
         if (handingOver) return
         handingOver = true
-        android.util.Log.i(TAG, "handing the queue to ${wanted.name.lowercase()} at ${items.getOrNull(index)?.mediaId}, ${position} ms")
+        cancelPendingHandover()
+        val safeIndex = index.coerceIn(0, maxOf(0, items.lastIndex))
+        val targetUri = items.getOrNull(safeIndex)?.mediaId
+        val prevShuffle = player.shuffleModeEnabled
+        val prevRepeat = player.repeatMode
+        android.util.Log.i(TAG, "handing the queue to ${wanted.name.lowercase()} at $targetUri, ${position} ms (playing=$playing)")
         // librespot's song goes on until Soloist's is heard: Soloist takes a
         // second or so to start a stream, and stopped first, that second was
         // silence. Its own song then fades out under the new one.
@@ -1187,18 +1233,38 @@ class PlaybackService : MediaLibraryService() {
             wanted == PlayerKind.SOLOIST && playerKind == PlayerKind.SPOTIFY
         val fadeMs = if (natural) null else skipFade
         val heard = dev.lelonio.square.playback.soloist.SoloistAudio.sounding.value
-        scope.launch {
+        handoverJob?.cancel()
+        handoverJob = scope.launch {
             try {
-                if (wanted == PlayerKind.SOLOIST) dev.lelonio.square.playback.soloist.SoloistEngine.dropHandQueueSoon()
+                if (wanted == PlayerKind.SOLOIST) {
+                    dev.lelonio.square.playback.soloist.SoloistAudio.reclaim()
+                    dev.lelonio.square.playback.soloist.SoloistEngine.dropHandQueueSoon()
+                }
                 swapPlayer(wanted, restore = false, keepSounding = overlap)
-                player.setMediaItems(items, index, position)
-                player.prepare()
-                if (playing) player.play()
+                val targetLibrespot = player as? LibrespotPlayer
+                if (wanted == PlayerKind.SPOTIFY && targetLibrespot != null) {
+                    targetLibrespot.handOverQueue(
+                        mediaItems = items,
+                        startIndex = safeIndex,
+                        startPositionMs = position,
+                        playing = playing,
+                        shuffle = prevShuffle,
+                        repeat = prevRepeat,
+                        localFile = downloadedHere(targetUri),
+                    )
+                } else {
+                    player.setMediaItems(items, safeIndex, position)
+                    if (player.repeatMode != prevRepeat) player.repeatMode = prevRepeat
+                    player.prepare()
+                    if (playing) player.play()
+                }
             } finally {
                 handedOverAt = System.currentTimeMillis()
                 handingOver = false
             }
-            if (overlap) letGoOfParked(heard, fadeMs)
+            if (overlap) {
+                overlapJob = scope.launch { letGoOfParked(heard, fadeMs) }
+            }
         }
     }
 
@@ -1212,7 +1278,7 @@ class PlaybackService : MediaLibraryService() {
         }
         val parked = parkedSpotify ?: return
         if (playerKind != PlayerKind.SOLOIST || !parked.playWhenReady) {
-            parked.parked = false
+            if (parkedSpotify === parked) parked.keepSounding = false
             return
         }
         // Over the listener's crossfade: the song left behind dissolves into
@@ -1222,8 +1288,10 @@ class PlaybackService : MediaLibraryService() {
             .takeIf { it > 0 } ?: HANDOVER_FADE_MS
         audioOutput.fadeOutThen(fade) {
             scope.launch {
-                if (parkedSpotify === parked) runCatching { parked.playWhenReady = false }
-                parked.parked = false
+                if (parkedSpotify === parked && playerKind == PlayerKind.SOLOIST) {
+                    runCatching { parked.playWhenReady = false }
+                    parked.keepSounding = false
+                }
             }
         }
     }
@@ -1454,6 +1522,7 @@ class PlaybackService : MediaLibraryService() {
 
     /** The swap itself; see [switchBackend] and [ensurePlayerFor]. */
     private suspend fun swapPlayer(kind: PlayerKind, restore: Boolean = true, keepSounding: Boolean = false) {
+        cancelPendingHandover()
         // Only a player with something in it has anything to save, and saving
         // an empty one does not write nothing: it clears the store. At startup
         // the player being swapped away from is the one just built, empty, so
@@ -1461,6 +1530,10 @@ class PlaybackService : MediaLibraryService() {
         if (player.mediaItemCount > 0) runCatching { savePlayback() }
         saveJob?.cancel()
         pendingSave?.cancel()
+        // Detach listeners BEFORE parking or releasing the outgoing player so a
+        // parked LibrespotPlayer can never fire buttonsListener/followEngineFor
+        // while Soloist is in front, nor accumulate duplicate saving listeners.
+        detachPlayerListeners(player)
 
         // The engine goes only when another *service* takes over.
         //
@@ -1508,6 +1581,7 @@ class PlaybackService : MediaLibraryService() {
                 // Playing on under Soloist until it is heard: Soloist taking
                 // the audio focus is no reason to stop it there and then.
                 librespot?.parked = true
+                librespot?.keepSounding = keepSounding
                 parkedSpotify = librespot
                 librespot = null
             } else {
@@ -1546,6 +1620,10 @@ class PlaybackService : MediaLibraryService() {
             releasing = false
             parkedSpotify = null
             parked.parked = false
+            parked.keepSounding = false
+            // Cancel any in-flight fade-out from a prior overlap and reopen the
+            // PCM gate so the returning librespot track is never silenced.
+            audioOutput.finishTrackChange()
             librespot = parked
             playerKind = kind
             player = parked
@@ -1562,6 +1640,7 @@ class PlaybackService : MediaLibraryService() {
         parkedSpotify?.let { stale ->
             parkedSpotify = null
             stale.parked = false
+            stale.keepSounding = false
             runCatching { stale.release() }
             engineStarted = false
         }
@@ -2173,7 +2252,8 @@ class PlaybackService : MediaLibraryService() {
      * position at the moment playback started.
      */
     private fun observeForSaving() {
-        player.addListener(object : androidx.media3.common.Player.Listener {
+        savingListener?.let { player.removeListener(it) }
+        val listener = object : androidx.media3.common.Player.Listener {
             override fun onEvents(
                 p: androidx.media3.common.Player,
                 events: androidx.media3.common.Player.Events,
@@ -2204,7 +2284,9 @@ class PlaybackService : MediaLibraryService() {
                     (application as dev.lelonio.square.SquareApplication).episodeProgress.finished(left)
                 }
             }
-        })
+        }
+        savingListener = listener
+        player.addListener(listener)
 
         saveJob?.cancel()
         saveJob = scope.launch {
