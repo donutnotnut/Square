@@ -280,6 +280,7 @@ fun LiquidBottomTabs(
                         // panel switcher is not a different material from the bar.
                         blurRadiusDp = LocalGlassEffectConfig.current.blurRadius,
                         ownBackdrop = backdrop,
+                        easesOnTabs = true,
                         layerBlock = shellLayerBlock,
                     )
                     .height(height)
