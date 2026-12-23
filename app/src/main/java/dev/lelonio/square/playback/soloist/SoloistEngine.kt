@@ -80,7 +80,7 @@ object SoloistEngine {
         fun now(): Long {
             if (speed == 0.0) return positionMs
             val gone = SoloistAudio.audiblePlayedMs() - audioAtMs
-            return positionMs + gone.coerceAtLeast(0.0).toLong()
+            return (positionMs + gone.toLong()).coerceAtLeast(0L)
         }
 
         /** Held where the music is now: a pause, the music clock kept to go on from. */

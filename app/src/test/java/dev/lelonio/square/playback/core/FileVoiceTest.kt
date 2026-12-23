@@ -124,4 +124,43 @@ class FileVoiceTest {
         voice.onEngine("paused", "b", 500)
         assertFalse(voice.sounding)
     }
+
+    /** Decoded positions from librespot run ahead of the speaker by AudioTrack's buffer latency. */
+    @Test fun positionSubtractsBufferedLatency() {
+        var latency = 500L
+        var flushed = 0
+        val buffered = FileVoice(
+            post = { it() },
+            heard = {},
+            changed = {},
+            latencyMs = { latency },
+            onSeek = { flushed++ },
+            engine = object : FileVoice.Engine {
+                override fun load(uri: String, play: Boolean, positionMs: Long, contextUri: String) {}
+                override fun play() {}
+                override fun pause() {}
+                override fun stop() {}
+                override fun seek(positionMs: Long) {}
+            },
+            now = { clock },
+            line = { it.run() },
+        )
+        buffered.load("a", true, 0, null)
+        buffered.onEngine("playing", "a", 0)
+        // Still travelling through the 500 ms buffer: audible position stays at 0 until 500 ms elapse.
+        clock += 250
+        assertEquals(0L, buffered.position())
+        clock += 500
+        assertEquals(250L, buffered.position())
+        // Next decoded tick at 1500 ms with 500 ms buffered lands cleanly at 1000 ms.
+        buffered.onEngine("position", "a", 1_500)
+        assertEquals(1_000L, buffered.position())
+        // Pausing holds the audible place instead of jumping forward by the buffer length.
+        buffered.onEngine("paused", "a", 2_000)
+        assertEquals(1_500L, buffered.position())
+        // Seeking flushes pre-seek buffered audio.
+        buffered.seek(30_000)
+        assertEquals(2, flushed)
+        assertEquals(30_000L, buffered.position())
+    }
 }

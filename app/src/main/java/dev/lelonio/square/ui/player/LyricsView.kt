@@ -637,41 +637,49 @@ private fun rememberSmoothPosition(
     lyrics: Lyrics,
     speed: Float = 1f,
 ): State<Long> {
-    val base = remember(source, lyrics) { mutableLongStateOf(source.value) }
+    val latestReported = remember(source, lyrics) { mutableLongStateOf(source.value) }
+    val latestReportedAt = remember(source, lyrics) { mutableLongStateOf(SystemClock.elapsedRealtime()) }
     val smoothed = remember(source, lyrics) { mutableLongStateOf(source.value) }
 
-    LaunchedEffect(source, lyrics, base, smoothed) {
+    LaunchedEffect(source, lyrics, latestReported, latestReportedAt, smoothed) {
         snapshotFlow { source.value }.collect { reported ->
-            val old = base.longValue
-            val delta = abs(reported - old)
-            if (delta > 400L) {
-                base.longValue = reported
+            latestReported.longValue = reported
+            latestReportedAt.longValue = SystemClock.elapsedRealtime()
+            if (!isPlaying || abs(reported - smoothed.longValue) > 600L) {
                 smoothed.longValue = reported
-            } else if (reported > old || delta > 100L) {
-                base.longValue = reported
             }
         }
     }
 
-    LaunchedEffect(isPlaying, lyrics, speed, base, smoothed) {
+    LaunchedEffect(isPlaying, lyrics, speed, latestReported, latestReportedAt, smoothed) {
         if (!isPlaying) {
-            smoothed.longValue = base.longValue
+            smoothed.longValue = latestReported.longValue
             return@LaunchedEffect
         }
 
         val rate = speed.takeIf { it > 0f } ?: 1f
-        var startTime = SystemClock.elapsedRealtime()
-        var startProgress = base.longValue
-        smoothed.longValue = startProgress
+        var current = latestReported.longValue.toDouble()
+        smoothed.longValue = latestReported.longValue
+        var lastNanos = 0L
 
         while (true) {
-            withFrameNanos {
-                if (base.longValue != startProgress) {
-                    startProgress = base.longValue
-                    startTime = SystemClock.elapsedRealtime()
+            withFrameNanos { nanos ->
+                val dt = if (lastNanos == 0L) 0.0 else ((nanos - lastNanos) / 1_000_000_000.0).coerceAtMost(0.05)
+                lastNanos = nanos
+                val nowMs = SystemClock.elapsedRealtime()
+                val elapsed = (nowMs - latestReportedAt.longValue).coerceIn(0L, MAX_EXTRAPOLATION_MS)
+                val target = latestReported.longValue.toDouble() + elapsed * rate
+                val err = target - current
+                current = when {
+                    abs(err) > 600.0 -> target
+                    else -> {
+                        val step = dt * 1000.0 * rate + err * (dt * 6.0).coerceAtMost(1.0)
+                        // Never jitter backwards on minor poll noise; gently hold if slightly ahead.
+                        current + step.coerceAtLeast(0.0)
+                    }
                 }
-                val elapsed = (SystemClock.elapsedRealtime() - startTime).coerceAtMost(MAX_EXTRAPOLATION_MS)
-                smoothed.longValue = startProgress + (elapsed * rate).toLong()
+                val rounded = current.toLong().coerceAtLeast(0L)
+                if (rounded != smoothed.longValue) smoothed.longValue = rounded
             }
         }
     }
@@ -1671,31 +1679,42 @@ private fun GlowGlyphText(
     val visualSettings = LocalLyricVisualSettings.current
     if (visualSettings.glowIntensity <= 0f || visualSettings.glowRadius <= 0f) return
     val density = LocalDensity.current.density
-    // Fixed shadow blur radius composed once per glyph so glow fades purely via
-    // draw-phase graphicsLayer alpha without recomposing Text or thrashing Skia's glyph cache.
-    val glowStyle = remember(style, density, blurBase, blurPerGlow, visualSettings.glowRadius) {
+    val blurDp = (blurBase + blurPerGlow * 0.75f) * visualSettings.glowRadius
+    // Generous overflow padding keeps any hardware layer well beyond the Gaussian blur
+    // radius so the glow spreads freely without a hard rectangular clip box.
+    val glowPad = (blurDp * 2.2f).dp.coerceAtLeast(16.dp)
+    val glowStyle = remember(style, density, blurDp) {
         style.copy(
             shadow = Shadow(
                 color = Color.White,
                 offset = Offset.Zero,
-                blurRadius = (blurBase + blurPerGlow * 0.75f) * density * visualSettings.glowRadius,
+                blurRadius = blurDp * density,
             ),
         )
     }
-    Text(
-        text = text,
-        color = Color.Transparent,
-        softWrap = false,
-        style = glowStyle,
+    Box(
         modifier = Modifier
+            .overflowBounds(glowPad)
             .graphicsLayer {
                 val g = anim.glow.floatValue.coerceAtLeast(0f)
-                alpha = (g * alphaPerGlow * visualSettings.glowIntensity).coerceIn(0f, 1f)
+                val soft = g * g * 0.45f + g * 0.55f
+                alpha = (soft * alphaPerGlow * visualSettings.glowIntensity).coerceIn(0f, 1f)
+                clip = false
+                compositingStrategy = CompositingStrategy.ModulateAlpha
             }
-            .drawWithContent {
+            .padding(glowPad),
+        contentAlignment = Alignment.Center,
+    ) {
+        Text(
+            text = text,
+            color = Color.Transparent,
+            softWrap = false,
+            style = glowStyle,
+            modifier = Modifier.drawWithContent {
                 if (anim.glow.floatValue > 0.01f) drawContent()
             },
-    )
+        )
+    }
 }
 
 private const val LEAD_BASE_FONT_SP = 38.4f
@@ -1750,13 +1769,19 @@ private fun KaraokePlainWord(
 
     LaunchedEffect(word, isPlaying) {
         val springs = GlyphSprings(anim.scale.floatValue, anim.yOffset.floatValue, anim.glow.floatValue)
-        var last = 0L
+        var firstFrame = true
+        var lastNanos = 0L
         while (true) {
             var settledPhase = -1
             withFrameNanos { nanos ->
-                val first = last == 0L
-                val dt = if (first) 0f else ((nanos - last) / 1_000_000_000f).coerceAtMost(0.05f)
-                last = nanos
+                val first = firstFrame
+                firstFrame = false
+                val dt = if (lastNanos == 0L) {
+                    if (first) 0f else 1f / 120f
+                } else {
+                    ((nanos - lastNanos) / 1_000_000_000f).coerceAtMost(0.05f)
+                }
+                lastNanos = nanos
 
                 val now = progress()
                 val phase = phaseOf(now, word.startMs, word.endMs)
@@ -1791,7 +1816,7 @@ private fun KaraokePlainWord(
                 snapshotFlow { progress() }.first { now ->
                     if (!isPlaying) now != parkedAt else phaseOf(now, word.startMs, word.endMs) != settledPhase
                 }
-                last = 0L
+                lastNanos = 0L
             }
         }
     }
@@ -1879,14 +1904,20 @@ private fun KaraokeLetterGroup(
         val restScale = LetterScaleSpline.at(0f)
         val restY = LetterYOffsetSpline.at(0f)
         val restGlow = GlowSpline.at(0f)
-        var last = 0L
+        var firstFrame = true
+        var lastNanos = 0L
 
         while (true) {
             var settledPhase = -1
             withFrameNanos { nanos ->
-                val first = last == 0L
-                val dt = if (first) 0f else ((nanos - last) / 1_000_000_000f).coerceAtMost(0.05f)
-                last = nanos
+                val first = firstFrame
+                firstFrame = false
+                val dt = if (lastNanos == 0L) {
+                    if (first) 0f else 1f / 120f
+                } else {
+                    ((nanos - lastNanos) / 1_000_000_000f).coerceAtMost(0.05f)
+                }
+                lastNanos = nanos
 
                 val now = progress()
                 val wordPhase = phaseOf(now, word.startMs, word.endMs)
@@ -1986,7 +2017,7 @@ private fun KaraokeLetterGroup(
                 snapshotFlow { progress() }.first { now ->
                     if (!isPlaying) now != parkedAt else phaseOf(now, word.startMs, word.endMs) != settledPhase
                 }
-                last = 0L
+                lastNanos = 0L
             }
         }
     }

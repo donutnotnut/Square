@@ -28,6 +28,7 @@ class AudioOutput {
     private var auxAttached = false
 
     private var writtenFrames = 0L
+    private var inFlightMediaUs = 0L
     private var lastPlaybackHead = 0L
     private var playbackHeadWraps = 0L
 
@@ -571,10 +572,32 @@ class AudioOutput {
         trackMs + if (configuredSampleRate > 0) held * 1000L / configuredSampleRate else 0L
     }
 
+    /**
+     * Audible speaker position in ms for a caller whose [committedPlayedUs] is
+     * updated after each blocking write returns: includes [inFlightMediaUs]
+     * written so far in the current packet under the same lock as [writtenFrames],
+     * eliminating the per-packet backward/forward sawtooth in [SoloistAudio].
+     */
+    fun audiblePlayedMs(committedPlayedUs: Long): Double = synchronized(this) {
+        val writtenMs = (committedPlayedUs + inFlightMediaUs) / 1000.0
+        (writtenMs - bufferedMediaLatencyMs()).coerceAtLeast(0.0)
+    }
+
+    /** Atomically retires [inFlightMediaUs] as the caller commits [addPlayedUs]. */
+    fun commitWritten(addPlayedUs: () -> Unit) = synchronized(this) {
+        inFlightMediaUs = 0L
+        addPlayedUs()
+    }
+
+    fun clearInFlight() = synchronized(this) {
+        inFlightMediaUs = 0L
+    }
+
     // The next writer resets the stretcher before processing this generation.
     private fun resetBufferedPosition() {
         bufferGeneration++
         writtenFrames = 0L
+        inFlightMediaUs = 0L
         lastPlaybackHead = 0L
         playbackHeadWraps = 0L
     }
@@ -677,6 +700,11 @@ class AudioOutput {
             if (stemsIn.size < frames * 2) stemsIn = ShortArray(frames * 2)
             data.duplicate().order(java.nio.ByteOrder.LITTLE_ENDIAN).asShortBuffer().get(stemsIn, 0, frames * 2)
             separator.push(stemsIn, frames)
+            synchronized(this) {
+                if (generation == bufferGeneration && sampleRate > 0) {
+                    inFlightMediaUs += frames * 1_000_000L / sampleRate
+                }
+            }
             // As much out as came in, and more only to come back down to the
             // separator's target lag: written all at once, a block ready would
             // hold this thread at the track for two seconds, the separator
@@ -750,7 +778,7 @@ class AudioOutput {
             stemsBytes.clear()
             stemsBytes.asShortBuffer().put(stemsOut, 0, frames * 2)
             stemsBytes.limit(frames * 4)
-            afterVocals(output, stemsBytes, frames * 4, sampleRate, channels, generation)
+            afterVocals(output, stemsBytes, frames * 4, sampleRate, channels, generation, trackInFlight = false)
         }
     }
 
@@ -768,6 +796,7 @@ class AudioOutput {
         sampleRate: Int,
         channels: Int,
         generation: Long,
+        trackInFlight: Boolean = true,
     ) {
         val currentSpeed = speed
         val currentPitch = pitch
@@ -778,7 +807,7 @@ class AudioOutput {
         if (lightEffects) {
             synchronized(this) { applyPlatformRate() }
             equalizer.apply(data, sizeInBytes, channels, sampleRate)
-            writeAll(output, data, sizeInBytes, generation)
+            writeAll(output, data, sizeInBytes, generation, trackInFlight)
             return
         }
 
@@ -805,12 +834,12 @@ class AudioOutput {
             // EqualizerAudioProcessor. Its own view of the buffer, so the
             // equaliser's reads leave the position the write starts from.
             equalizer.apply(stretched.duplicate(), size, channels, sampleRate)
-            writeAll(output, stretched, size, generation)
+            writeAll(output, stretched, size, generation, trackInFlight)
             return
         }
 
         equalizer.apply(data, sizeInBytes, channels, sampleRate)
-        writeAll(output, data, sizeInBytes, generation)
+        writeAll(output, data, sizeInBytes, generation, trackInFlight)
     }
 
     /** Nothing the listener set changes the sound: no curve, no karaoke, no stretch, no room. */
@@ -1008,7 +1037,13 @@ class AudioOutput {
     private var platformSpeed = 1f
     private var platformPitch = 1f
 
-    private fun writeAll(output: AudioTrack, buffer: ByteBuffer, sizeInBytes: Int, generation: Long) {
+    private fun writeAll(
+        output: AudioTrack,
+        buffer: ByteBuffer,
+        sizeInBytes: Int,
+        generation: Long,
+        trackInFlight: Boolean = true,
+    ) {
         val bytesPerFrame = synchronized(this) {
             if (output !== track || generation != bufferGeneration || discarding) return
             configuredChannels * bytesPerSample(configuredEncoding)
@@ -1021,7 +1056,12 @@ class AudioOutput {
             if (result <= 0) return
             synchronized(this) {
                 if (generation != bufferGeneration) return
-                writtenFrames += (written + result) / bytesPerFrame - written / bytesPerFrame
+                val delta = (written + result) / bytesPerFrame - written / bytesPerFrame
+                writtenFrames += delta
+                if (trackInFlight && delta > 0L && configuredSampleRate > 0) {
+                    val rawUs = delta * 1_000_000L / configuredSampleRate
+                    inFlightMediaUs += if (lightEffects || speed == 1f) rawUs else (rawUs * speed).toLong()
+                }
             }
             written += result
         }

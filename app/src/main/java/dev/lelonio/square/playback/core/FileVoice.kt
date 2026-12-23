@@ -19,6 +19,10 @@ class FileVoice(
     private val changed: () -> Unit,
     /** How fast the song goes: its place between two words of the engine's. */
     private val rate: () -> Float = { 1f },
+    /** Buffered audio ahead of the speaker in media ms; subtracted from decoded positions. */
+    private val latencyMs: () -> Long = { 0L },
+    /** Flushes queued PCM on seek so pre-seek audio does not play before the target. */
+    private val onSeek: () -> Unit = {},
     private val engine: Engine = Native,
     private val now: () -> Long = { android.os.SystemClock.elapsedRealtime() },
     private val line: Executor =
@@ -119,8 +123,12 @@ class FileVoice(
     }
 
     fun seek(positionMs: Long) {
+        onSeek()
         place(positionMs)
-        send("seek") { engine.seek(positionMs) }
+        send("seek") {
+            engine.seek(positionMs)
+            onSeek()
+        }
     }
 
     /**
@@ -132,9 +140,10 @@ class FileVoice(
         load(uri, wanted, position(), contextUri)
     }
 
-    /** Where the song is now. */
+    /** Where the song is now, at the speaker. */
     fun position(): Long =
-        if (playing) positionMs + ((now() - positionAt).coerceAtLeast(0) * rate()).toLong() else positionMs
+        (if (playing) positionMs + ((now() - positionAt).coerceAtLeast(0) * rate()).toLong() else positionMs)
+            .coerceAtLeast(0L)
 
     /** The engine's word, from its own thread. */
     fun onEngine(type: String, about: String, positionMs: Long) = post { word(type, about, positionMs) }
@@ -145,12 +154,12 @@ class FileVoice(
             "playing" -> {
                 playing = true
                 ending = false
-                place(positionMs)
+                placeRaw(audible(positionMs))
             }
             "paused" -> {
                 playing = false
                 ending = false
-                place(positionMs)
+                place(audible(positionMs))
             }
             // Said with no place of its own: where the song had got to.
             "stopped" -> {
@@ -158,7 +167,8 @@ class FileVoice(
                 playing = false
                 ending = false
             }
-            "position", "seeked", "position_correction" -> place(positionMs)
+            "position", "position_correction" -> placeRaw(audible(positionMs))
+            "seeked" -> place(positionMs)
             "end_of_track" -> {
                 ending = playing
                 playing = false
@@ -176,8 +186,12 @@ class FileVoice(
         heard(Turns.Event.FileFailed(about))
     }
 
-    private fun place(at: Long) {
-        positionMs = at.coerceAtLeast(0)
+    private fun audible(decodedMs: Long): Long = decodedMs - latencyMs().coerceAtLeast(0L)
+
+    private fun place(at: Long) = placeRaw(at.coerceAtLeast(0L))
+
+    private fun placeRaw(at: Long) {
+        positionMs = at
         positionAt = now()
     }
 

@@ -161,8 +161,8 @@ object SoloistAudio {
     @Volatile
     private var awaitingSound = true
 
-    /** How much music has been heard at the speaker, accounting for AudioTrack's queue. */
-    fun audiblePlayedMs(): Double = (playedMs() - output.bufferedMediaLatencyMs()).coerceAtLeast(0.0)
+    /** How much music has been heard at the speaker, accounting for AudioTrack's queue and in-flight writes. */
+    fun audiblePlayedMs(): Double = output.audiblePlayedMs(playedUs.get())
 
     /** Soloist's output, for the player to start and stop with the music. */
     val output = dev.lelonio.square.playback.AudioOutput()
@@ -480,7 +480,9 @@ object SoloistAudio {
                             val shorts = if (float) toShorts(direct, length) else direct
                             val bytes = if (float) length / 2 else length
                             output.writeVoice(shorts, bytes, rate, channels)
-                            playedUs.addAndGet(bytes * 1_000_000L / (rate.toLong() * channels * 2))
+                            output.commitWritten {
+                                playedUs.addAndGet(bytes * 1_000_000L / (rate.toLong() * channels * 2))
+                            }
                         }
                         float -> output.writeFloat(direct, length, rate, channels)
                         else -> output.write(direct, length, rate, channels)
@@ -496,12 +498,18 @@ object SoloistAudio {
                         }
                         audioBytes += length
                         val perSecond = rate * channels * (if (float) 4L else 2L)
-                        if (!narrated) playedUs.addAndGet(length * 1_000_000L / perSecond)
+                        if (!narrated) {
+                            output.commitWritten {
+                                playedUs.addAndGet(length * 1_000_000L / perSecond)
+                            }
+                        }
                         noteHistory()
                         soundAfterGap(now)
                         if (audioBytes / (perSecond * 10) != (audioBytes - length) / (perSecond * 10)) {
                             Log.i(TAG, "${audioBytes / perSecond} s of audio played")
                         }
+                    } else {
+                        output.clearInFlight()
                     }
                 }
                 // Only a real pause stops the output and only a resume after

@@ -356,6 +356,8 @@ class SoloistPlayer(
                 invalidateState()
             },
             rate = { AudioEffects.speed.value },
+            latencyMs = { fileOutput?.bufferedMediaLatencyMs() ?: 0L },
+            onSeek = { fileOutput?.flushForSeek() },
         ).also { made ->
             FileVoice.current = made
             // While FileVoice owns librespot's player, spirc has no queue of
