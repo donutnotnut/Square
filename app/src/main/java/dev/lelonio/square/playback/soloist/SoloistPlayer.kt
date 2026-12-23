@@ -356,7 +356,14 @@ class SoloistPlayer(
                 invalidateState()
             },
             rate = { AudioEffects.speed.value },
-        ).also { made -> FileVoice.current = made }
+        ).also { made ->
+            FileVoice.current = made
+            // While FileVoice owns librespot's player, spirc has no queue of
+            // its own and would call handle_stop() on the early crossfade
+            // EndOfTrack (or Connect inactivity), cutting off the last seconds
+            // of every downloaded track instead of crossfading.
+            dev.lelonio.square.nativecore.NativeBridge.setKeepSounding(true)
+        }
     }
 
     /** A song is being played from its file; Soloist, on it too, waits. */
@@ -2514,7 +2521,10 @@ class SoloistPlayer(
         waitingToSend = null
         SoloistEngine.supersedePlays()
         dropFile()
-        if (FileVoice.current === voice) FileVoice.current = null
+        if (FileVoice.current === voice) {
+            FileVoice.current = null
+            dev.lelonio.square.nativecore.NativeBridge.setKeepSounding(false)
+        }
         focus.release()
         output.duck(1f)
         dev.lelonio.square.playback.Mixes.soloistMixing(false)

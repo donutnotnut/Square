@@ -108,4 +108,20 @@ class FileVoiceTest {
         voice.onEngine("end_of_track", "a", 0)
         assertEquals(listOf<Turns.Event>(Turns.Event.FileEnded("a")), said)
     }
+
+    /** A file crossfading into another file stays sounding until the next file plays or fails. */
+    @Test fun crossfadingIntoAnotherFileStaysSounding() {
+        voice.load("a", true, 0, null)
+        voice.onEngine("playing", "a", 0)
+        voice.onEngine("end_of_track", "a", 0)
+        assertTrue(voice.sounding)
+        voice.load("b", true, 0, null)
+        assertTrue(voice.sounding)
+        voice.onEngine("position", "b", 0)
+        assertTrue(voice.sounding)
+        voice.onEngine("playing", "b", 0)
+        assertTrue(voice.sounding)
+        voice.onEngine("paused", "b", 500)
+        assertFalse(voice.sounding)
+    }
 }

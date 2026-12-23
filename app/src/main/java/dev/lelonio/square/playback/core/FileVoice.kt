@@ -75,7 +75,10 @@ class FileVoice(
         this.contextUri = contextUri
         wanted = play
         playing = false
-        ending = false
+        // Keep sounding open across an ending -> next-file crossfade load so
+        // an intermediate event before the new track's "playing" cannot pause
+        // the audio sink mid-dissolve.
+        ending = ending && play
         place(positionMs)
         val load = ++loads
         send("load", { if (load == loads) failed(uri) }) { engine.load(uri, play, positionMs, contextUri.orEmpty()) }
@@ -141,16 +144,19 @@ class FileVoice(
         when (type) {
             "playing" -> {
                 playing = true
+                ending = false
                 place(positionMs)
             }
             "paused" -> {
                 playing = false
+                ending = false
                 place(positionMs)
             }
             // Said with no place of its own: where the song had got to.
             "stopped" -> {
                 place(position())
                 playing = false
+                ending = false
             }
             "position", "seeked", "position_correction" -> place(positionMs)
             "end_of_track" -> {
@@ -166,6 +172,7 @@ class FileVoice(
 
     private fun failed(about: String) {
         playing = false
+        ending = false
         heard(Turns.Event.FileFailed(about))
     }
 

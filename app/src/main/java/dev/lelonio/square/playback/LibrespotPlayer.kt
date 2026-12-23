@@ -196,7 +196,9 @@ class LibrespotPlayer(
     var keepSounding = false
         set(value) {
             field = value
-            NativeBridge.setKeepSounding(value)
+            // Keep spirc from stopping librespot's player while either an
+            // overlap handover is fading out or Soloist's FileVoice owns it.
+            NativeBridge.setKeepSounding(value || dev.lelonio.square.playback.core.FileVoice.current != null)
         }
 
     /** Volume before ducking, so it can be put back exactly. */
