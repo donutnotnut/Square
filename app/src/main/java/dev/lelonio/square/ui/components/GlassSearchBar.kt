@@ -15,13 +15,19 @@
 package dev.lelonio.square.ui.components
 
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.CubicBezierEasing
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
+import androidx.compose.animation.expandHorizontally
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.scaleIn
 import androidx.compose.animation.scaleOut
+import androidx.compose.animation.shrinkHorizontally
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.gestures.waitForUpOrCancellation
@@ -31,6 +37,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardActions
@@ -45,6 +52,8 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.onFocusChanged
@@ -79,6 +88,8 @@ import dev.lelonio.square.ui.glass.glassGlowColor
 import dev.lelonio.square.ui.glass.isLightGlassPage
 import dev.lelonio.square.ui.glass.liquidGlass
 import dev.lelonio.square.ui.glass.rememberGlassPressState
+import dev.lelonio.square.ui.theme.Expressive
+import dev.lelonio.square.ui.theme.isExpressiveUi
 
 /** Upstream's `Curves.easeOutCubic`. */
 private val EaseOutCubic = CubicBezierEasing(0.215f, 0.61f, 0.355f, 1f)
@@ -104,6 +115,23 @@ fun GlassSearchBar(
     icon: androidx.compose.ui.graphics.vector.ImageVector? = PhosphorIcons.Regular.MagnifyingGlass,
     imeAction: ImeAction = ImeAction.Search,
 ) {
+    if (isExpressiveUi()) {
+        ExpressiveSearchBar(
+            query = query,
+            onQuery = onQuery,
+            modifier = modifier,
+            placeholder = placeholder,
+            height = height,
+            showsCancelButton = showsCancelButton,
+            onCancel = onCancel,
+            onSubmit = onSubmit,
+            autoFocus = autoFocus,
+            contentAlpha = contentAlpha,
+            icon = icon,
+            imeAction = imeAction,
+        )
+        return
+    }
     val light = isLightGlassPage()
     val surfaceBackdrop = backdrop ?: LocalAppBackdrop.current
     // Upstream's glass-style colours.
@@ -259,6 +287,169 @@ fun GlassSearchBar(
                     contentDescription = stringResource(R.string.cancel),
                     tint = cancelColor,
                     modifier = Modifier.size(24.dp),
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun ExpressiveSearchBar(
+    query: String,
+    onQuery: (String) -> Unit,
+    modifier: Modifier,
+    placeholder: String,
+    height: Dp,
+    showsCancelButton: Boolean,
+    onCancel: (() -> Unit)?,
+    onSubmit: ((String) -> Unit)?,
+    autoFocus: Boolean,
+    contentAlpha: () -> Float,
+    icon: androidx.compose.ui.graphics.vector.ImageVector?,
+    imeAction: ImeAction,
+) {
+    val palette = Expressive
+    val barHeight = maxOf(height, 48.dp)
+    val shape = CircleShape
+
+    val focus = remember { FocusRequester() }
+    val focusManager = LocalFocusManager.current
+    var focused by remember { mutableStateOf(false) }
+    if (autoFocus) {
+        LaunchedEffect(Unit) { runCatching { focus.requestFocus() } }
+    }
+
+    var field by remember { mutableStateOf(TextFieldValue(query, TextRange(query.length))) }
+    LaunchedEffect(query) {
+        if (field.text != query) field = TextFieldValue(query, TextRange(query.length))
+    }
+
+    val borderColor by animateColorAsState(
+        targetValue = if (focused) {
+            palette.primary.copy(alpha = 0.65f)
+        } else {
+            palette.outlineVariant.copy(alpha = if (palette.dark) 0.45f else 0.55f)
+        },
+        animationSpec = tween(180),
+        label = "expSearchBorder",
+    )
+    val iconColor by animateColorAsState(
+        targetValue = if (focused) palette.primary else palette.onSurfaceVariant,
+        animationSpec = tween(180),
+        label = "expSearchIcon",
+    )
+
+    Row(modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+        Row(
+            Modifier
+                .weight(1f)
+                .height(barHeight)
+                .shadow(
+                    elevation = if (focused) 6.dp else 3.dp,
+                    shape = shape,
+                    clip = false,
+                    ambientColor = Color.Black.copy(alpha = if (palette.dark) 0.28f else 0.08f),
+                    spotColor = Color.Black.copy(alpha = if (palette.dark) 0.32f else 0.12f),
+                )
+                .clip(shape)
+                .background(palette.surfaceContainerHighest.copy(alpha = if (palette.dark) 0.96f else 0.99f), shape)
+                .border(if (focused) 1.2.dp else 0.8.dp, borderColor, shape)
+                .graphicsLayer { alpha = contentAlpha() }
+                .padding(horizontal = 16.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            if (icon != null) {
+                Icon(
+                    icon,
+                    contentDescription = null,
+                    tint = iconColor,
+                    modifier = Modifier.size(20.dp),
+                )
+            }
+            Box(
+                Modifier
+                    .weight(1f)
+                    .padding(start = if (icon != null) 10.dp else 0.dp),
+                contentAlignment = Alignment.CenterStart,
+            ) {
+                val style = TextStyle(fontSize = 16.sp, lineHeight = 1.2.em, color = palette.onSurface)
+                if (field.text.isEmpty()) {
+                    Text(
+                        placeholder,
+                        style = style.copy(color = palette.onSurfaceVariant),
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+                BasicTextField(
+                    value = field,
+                    onValueChange = {
+                        field = it
+                        if (it.text != query) onQuery(it.text)
+                    },
+                    singleLine = true,
+                    textStyle = style,
+                    cursorBrush = SolidColor(palette.primary),
+                    keyboardOptions = KeyboardOptions(imeAction = imeAction),
+                    keyboardActions = KeyboardActions(
+                        onSearch = { onSubmit?.invoke(field.text) },
+                        onDone = { onSubmit?.invoke(field.text) },
+                    ),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .focusRequester(focus)
+                        .onFocusChanged { focused = it.isFocused },
+                )
+            }
+            AnimatedVisibility(
+                visible = field.text.isNotEmpty(),
+                enter = fadeIn(tween(180)) + scaleIn(tween(180)),
+                exit = fadeOut(tween(180)) + scaleOut(tween(180)),
+            ) {
+                Icon(
+                    PhosphorIcons.Fill.XCircle,
+                    contentDescription = stringResource(R.string.clear),
+                    tint = palette.onSurfaceVariant,
+                    modifier = Modifier
+                        .padding(start = 8.dp)
+                        .size(20.dp)
+                        .pointerInput(Unit) {
+                            awaitEachGesture {
+                                awaitFirstDown()
+                                val up = waitForUpOrCancellation()
+                                if (up != null) {
+                                    field = TextFieldValue("")
+                                    onQuery("")
+                                }
+                            }
+                        },
+                )
+            }
+        }
+        AnimatedVisibility(
+            visible = showsCancelButton && focused,
+            enter = fadeIn(tween(180)) + expandHorizontally(tween(240)),
+            exit = fadeOut(tween(180)) + shrinkHorizontally(tween(240)),
+        ) {
+            Box(
+                Modifier
+                    .padding(start = 10.dp)
+                    .size(barHeight)
+                    .clip(CircleShape)
+                    .background(palette.secondaryContainer, CircleShape)
+                    .clickable {
+                        field = TextFieldValue("")
+                        focusManager.clearFocus()
+                        onCancel?.invoke()
+                        onQuery("")
+                    },
+                contentAlignment = Alignment.Center,
+            ) {
+                Icon(
+                    PhosphorIcons.Regular.X,
+                    contentDescription = stringResource(R.string.cancel),
+                    tint = palette.onSecondaryContainer,
+                    modifier = Modifier.size(22.dp),
                 )
             }
         }

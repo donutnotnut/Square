@@ -69,6 +69,14 @@ fun LiquidToggle(
     // Unspecified keeps the upstream green.
     accent: Color = Color.Unspecified
 ) {
+    if (dev.lelonio.square.ui.theme.isExpressiveUi()) {
+        ExpressiveSwitch(
+            checked = selected(),
+            onCheckedChange = onSelect,
+            modifier = modifier,
+        )
+        return
+    }
     val isLightTheme = !isSystemInDarkTheme()
     val accentColor = if (accent.isSpecified) {
         accent

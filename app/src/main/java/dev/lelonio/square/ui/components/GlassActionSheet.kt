@@ -26,10 +26,13 @@ import androidx.compose.animation.fadeOut
 import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutVertically
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.gestures.waitForUpOrCancellation
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxScope
@@ -47,9 +50,11 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.asPaddingValues
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Icon
+import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
@@ -61,7 +66,9 @@ import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.res.stringResource
@@ -77,6 +84,9 @@ import androidx.compose.ui.unit.sp
 import dev.lelonio.square.R
 import dev.lelonio.square.ui.glass.LocalGlassEffectConfig
 import dev.lelonio.square.ui.glass.liquidGlass
+import dev.lelonio.square.ui.theme.Expressive
+import dev.lelonio.square.ui.theme.ExpressiveMotion
+import dev.lelonio.square.ui.theme.isExpressiveUi
 
 /** Upstream's GlassActionSheetStyle. */
 enum class GlassActionSheetStyle { Default, Destructive, Cancel }
@@ -100,6 +110,24 @@ private fun Modifier.card(
     backdrop: dev.lelonio.square.ui.glass.backdrop.Backdrop?,
     ink: ActionSheetInk,
 ): Modifier {
+    if (isExpressiveUi()) {
+        val palette = Expressive
+        return this
+            .shadow(
+                elevation = 16.dp,
+                shape = shape,
+                clip = false,
+                ambientColor = Color.Black.copy(alpha = if (palette.dark) 0.36f else 0.12f),
+                spotColor = Color.Black.copy(alpha = if (palette.dark) 0.42f else 0.16f),
+            )
+            .clip(shape)
+            .background(palette.surfaceContainerHigh, shape)
+            .border(
+                0.8.dp,
+                palette.outlineVariant.copy(alpha = if (palette.dark) 0.42f else 0.52f),
+                shape,
+            )
+    }
     val glass = if (backdrop != null) {
         Modifier.liquidGlass(
             config = LocalGlassEffectConfig.current.copy(sheet = true),
@@ -113,16 +141,14 @@ private fun Modifier.card(
 }
 
 /** The colours the sheet's rows take, from whether the page is light. */
-private class ActionSheetInk(val light: Boolean) {
-    /** CupertinoColors.label. */
-    val label = if (light) Color.Black else Color.White
-    /** CupertinoColors.secondaryLabel. */
-    val secondary = if (light) Color(0x993C3C43) else Color(0x99EBEBF5)
-    /** CupertinoColors.destructiveRed. */
-    val destructive = if (light) Color(0xFFFF3B30) else Color(0xFFFF453A)
-    val card = if (light) Color.White.copy(alpha = 0.65f) else Color.Black.copy(alpha = 0.65f)
-    val divider = if (light) Color.Black.copy(alpha = 0.1f) else Color.White.copy(alpha = 0.2f)
-}
+private class ActionSheetInk(
+    val light: Boolean,
+    val label: Color = if (light) Color.Black else Color.White,
+    val secondary: Color = if (light) Color(0x993C3C43) else Color(0x99EBEBF5),
+    val destructive: Color = if (light) Color(0xFFFF3B30) else Color(0xFFFF453A),
+    val card: Color = if (light) Color.White.copy(alpha = 0.65f) else Color.Black.copy(alpha = 0.65f),
+    val divider: Color = if (light) Color.Black.copy(alpha = 0.1f) else Color.White.copy(alpha = 0.2f),
+)
 
 private val LocalActionSheetInk = staticCompositionLocalOf { ActionSheetInk(light = false) }
 
@@ -136,7 +162,20 @@ fun GlassActionSheet(
     showCancelButton: Boolean = true,
     actions: @Composable ColumnScope.() -> Unit,
 ) {
-    val ink = ActionSheetInk(light = dev.lelonio.square.ui.theme.LocalLightTheme.current)
+    val expressive = isExpressiveUi()
+    val ink = if (expressive) {
+        val palette = Expressive
+        ActionSheetInk(
+            light = !palette.dark,
+            label = palette.onSurface,
+            secondary = palette.onSurfaceVariant,
+            destructive = MaterialTheme.colorScheme.error,
+            card = palette.surfaceContainerHigh,
+            divider = palette.outlineVariant.copy(alpha = 0.5f),
+        )
+    } else {
+        ActionSheetInk(light = dev.lelonio.square.ui.theme.LocalLightTheme.current)
+    }
     // Kept so the exit has something to play: `visible` going false is the
     // start of the closing, not the end of it.
     val open = remember { androidx.compose.animation.core.MutableTransitionState(false) }
@@ -176,12 +215,12 @@ fun GlassActionSheet(
             Column(
                 Modifier
                     .padding(bottom = bottomInset)
-                    .padding(8.dp)
+                    .padding(if (expressive) 12.dp else 8.dp)
                     .verticalScroll(rememberScrollState())
                     // Swallows the taps that would close the sheet.
                     .clickable(interactionSource = null, indication = null) {},
             ) {
-                val shape = RoundedCornerShape(14.dp)
+                val shape = RoundedCornerShape(if (expressive) 28.dp else 14.dp)
                 Column(
                     Modifier
                         .fillMaxWidth()
@@ -191,7 +230,12 @@ fun GlassActionSheet(
                         Column(
                             Modifier
                                 .fillMaxWidth()
-                                .padding(start = 16.dp, top = 16.dp, end = 16.dp, bottom = 12.dp),
+                                .padding(
+                                    start = if (expressive) 20.dp else 16.dp,
+                                    top = if (expressive) 20.dp else 16.dp,
+                                    end = if (expressive) 20.dp else 16.dp,
+                                    bottom = if (expressive) 14.dp else 12.dp,
+                                ),
                             horizontalAlignment = Alignment.CenterHorizontally,
                             verticalArrangement = Arrangement.spacedBy(4.dp),
                         ) {
@@ -199,8 +243,9 @@ fun GlassActionSheet(
                                 Text(
                                     title,
                                     color = ink.label,
-                                    fontSize = 13.sp,
-                                    fontWeight = FontWeight.SemiBold,
+                                    style = if (expressive) MaterialTheme.typography.titleMedium else androidx.compose.material3.LocalTextStyle.current,
+                                    fontSize = if (expressive) 17.sp else 13.sp,
+                                    fontWeight = if (expressive) FontWeight.Bold else FontWeight.SemiBold,
                                     textAlign = TextAlign.Center,
                                     maxLines = 2,
                                     overflow = TextOverflow.Ellipsis,
@@ -210,23 +255,22 @@ fun GlassActionSheet(
                                 Text(
                                     message,
                                     color = ink.secondary,
-                                    fontSize = 13.sp,
+                                    fontSize = if (expressive) 14.sp else 13.sp,
                                     textAlign = TextAlign.Center,
                                     maxLines = 3,
                                     overflow = TextOverflow.Ellipsis,
                                 )
                             }
                         }
+                    } else if (expressive) {
+                        Spacer(Modifier.height(10.dp))
                     }
                     actions()
+                    if (expressive) Spacer(Modifier.height(10.dp))
                 }
                 if (showCancelButton) {
-                    Spacer(Modifier.height(8.dp))
-                    Column(
-                        Modifier
-                            .fillMaxWidth()
-                            .card(shape, backdrop, ink),
-                    ) {
+                    Spacer(Modifier.height(if (expressive) 10.dp else 8.dp))
+                    if (expressive) {
                         ActionSheetButton(
                             label = cancelLabel,
                             icon = null,
@@ -234,6 +278,20 @@ fun GlassActionSheet(
                             divider = false,
                             onClick = onDismiss,
                         )
+                    } else {
+                        Column(
+                            Modifier
+                                .fillMaxWidth()
+                                .card(shape, backdrop, ink),
+                        ) {
+                            ActionSheetButton(
+                                label = cancelLabel,
+                                icon = null,
+                                style = GlassActionSheetStyle.Cancel,
+                                divider = false,
+                                onClick = onDismiss,
+                            )
+                        }
                     }
                 }
             }
@@ -281,6 +339,74 @@ private fun ActionSheetButton(
     divider: Boolean,
     onClick: () -> Unit,
 ) {
+    if (isExpressiveUi()) {
+        val palette = Expressive
+        val isCancel = style == GlassActionSheetStyle.Cancel
+        val bgColor = when (style) {
+            GlassActionSheetStyle.Destructive -> MaterialTheme.colorScheme.errorContainer
+            GlassActionSheetStyle.Cancel -> palette.primary
+            GlassActionSheetStyle.Default -> palette.secondaryContainer
+        }
+        val contentColor = when (style) {
+            GlassActionSheetStyle.Destructive -> MaterialTheme.colorScheme.onErrorContainer
+            GlassActionSheetStyle.Cancel -> palette.onPrimary
+            GlassActionSheetStyle.Default -> palette.onSecondaryContainer
+        }
+        val interaction = remember { MutableInteractionSource() }
+        val pressed by interaction.collectIsPressedAsState()
+        val scale by animateFloatAsState(
+            targetValue = if (pressed) 0.96f else 1f,
+            animationSpec = ExpressiveMotion.fastSpatialSpring(),
+            label = "expSheetBtnScale",
+        )
+        Row(
+            Modifier
+                .fillMaxWidth()
+                .padding(horizontal = if (isCancel) 0.dp else 12.dp, vertical = if (isCancel) 0.dp else 4.dp)
+                .graphicsLayer {
+                    scaleX = scale
+                    scaleY = scale
+                }
+                .then(
+                    if (isCancel) {
+                        Modifier.shadow(
+                            elevation = 10.dp,
+                            shape = CircleShape,
+                            clip = false,
+                            ambientColor = Color.Black.copy(alpha = if (palette.dark) 0.30f else 0.10f),
+                            spotColor = Color.Black.copy(alpha = if (palette.dark) 0.36f else 0.14f),
+                        )
+                    } else {
+                        Modifier
+                    },
+                )
+                .clip(CircleShape)
+                .background(bgColor, CircleShape)
+                .clickable(
+                    interactionSource = interaction,
+                    indication = androidx.compose.foundation.LocalIndication.current,
+                    role = Role.Button,
+                    onClick = onClick,
+                )
+                .padding(horizontal = 20.dp, vertical = 15.dp),
+            horizontalArrangement = Arrangement.Center,
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            if (icon != null) {
+                Icon(icon, contentDescription = null, tint = contentColor, modifier = Modifier.size(20.dp))
+                Spacer(Modifier.width(10.dp))
+            }
+            Text(
+                label,
+                color = contentColor,
+                fontSize = 16.sp,
+                fontWeight = FontWeight.SemiBold,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+        }
+        return
+    }
     val ink = LocalActionSheetInk.current
     val color = if (style == GlassActionSheetStyle.Destructive) ink.destructive else ink.label
     // Lit at once on the press and let go over 150 ms, eased out.

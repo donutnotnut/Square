@@ -2,6 +2,7 @@ package dev.lelonio.square.ui.settings
 
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -82,6 +83,7 @@ import com.adamglin.phosphoricons.regular.Check
 import dev.lelonio.square.R
 import dev.lelonio.square.SquareApplication
 import dev.lelonio.square.data.GlassProfile
+import dev.lelonio.square.ui.glass.ExpressiveSwitch
 import dev.lelonio.square.ui.glass.GlassEffectConfig
 import dev.lelonio.square.ui.glass.GlassStyle
 import dev.lelonio.square.ui.glass.LiquidSlider
@@ -93,8 +95,12 @@ import dev.lelonio.square.ui.glass.liquidGlass
 import dev.lelonio.square.ui.glass.shapes.ContinuousCapsule
 import dev.lelonio.square.ui.glass.LENS_MAX_DP
 import dev.lelonio.square.ui.glass.isGlassSupported
+import dev.lelonio.square.ui.theme.Expressive
 import dev.lelonio.square.ui.theme.Ink
 import dev.lelonio.square.ui.theme.InkDim
+import dev.lelonio.square.ui.theme.ScallopedCookieShape
+import dev.lelonio.square.ui.theme.ambientCardColor
+import dev.lelonio.square.ui.theme.isExpressiveUi
 import kotlin.math.roundToInt
 
 /**
@@ -119,10 +125,13 @@ import kotlin.math.roundToInt
 @Composable
 fun GlassPage(backdrop: Backdrop, contentPadding: PaddingValues, header: @Composable () -> Unit) {
     val context = LocalContext.current
-    val store = remember(context) { (context.applicationContext as SquareApplication).glass }
+    val app = remember(context) { context.applicationContext as SquareApplication }
+    val store = remember(app) { app.glass }
+    val prefs = remember(app) { app.preferences }
     val profile by store.profile.collectAsStateWithLifecycle()
     val config by store.config.collectAsStateWithLifecycle()
     val liquid = config.style != GlassStyle.TRANSPARENT
+    val expressive = isExpressiveUi()
 
     Column(
         Modifier
@@ -130,6 +139,50 @@ fun GlassPage(backdrop: Backdrop, contentPadding: PaddingValues, header: @Compos
             .padding(top = contentPadding.calculateTopPadding()),
     ) {
         header()
+
+        if (expressive) {
+            val palette = Expressive
+            val bannerShape = RoundedCornerShape(24.dp)
+            val cookieShape = remember { ScallopedCookieShape(8, 0.085f) }
+            Row(
+                Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 20.dp, vertical = 8.dp)
+                    .clip(bannerShape)
+                    .background(palette.primaryContainer.copy(alpha = if (palette.dark) 0.55f else 0.78f))
+                    .border(1.dp, palette.outlineVariant.copy(alpha = 0.5f), bannerShape)
+                    .clickable { prefs.setMaterialExpressive(false) }
+                    .padding(horizontal = 16.dp, vertical = 12.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
+                Box(
+                    Modifier
+                        .size(36.dp)
+                        .clip(cookieShape)
+                        .background(palette.primary),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Icon(
+                        PhosphorIcons.Regular.Palette,
+                        contentDescription = null,
+                        tint = palette.onPrimary,
+                        modifier = Modifier.size(18.dp),
+                    )
+                }
+                Text(
+                    stringResource(R.string.design_expressive_active_banner),
+                    style = MaterialTheme.typography.bodyMedium,
+                    fontWeight = FontWeight.Medium,
+                    color = palette.onPrimaryContainer,
+                    modifier = Modifier.weight(1f),
+                )
+                ExpressiveSwitch(
+                    checked = true,
+                    onCheckedChange = { prefs.setMaterialExpressive(it) },
+                )
+            }
+        }
 
         // Phones below Android 12 have no RenderEffect and so no blur at all:
         // they already run the translucent film the fastest profile picks, and
@@ -845,18 +898,29 @@ private fun GlassSwitch(
  */
 @Composable
 internal fun SettingsSection(title: String?, content: @Composable () -> Unit) {
+    val expressive = isExpressiveUi()
+    val shape = RoundedCornerShape(if (expressive) 24.dp else 22.dp)
     Column(Modifier.padding(horizontal = 20.dp, vertical = 10.dp)) {
         if (title != null) Text(
             title.uppercase(),
             style = MaterialTheme.typography.labelLarge,
-            color = InkDim,
+            color = if (expressive) Expressive.primary else InkDim,
             modifier = Modifier.padding(start = 6.dp, bottom = 8.dp),
         )
         Column(
             Modifier
                 .fillMaxWidth()
-                .clip(RoundedCornerShape(22.dp))
-                .background(Ink.copy(alpha = 0.07f)),
+                .clip(shape)
+                .then(
+                    if (expressive) {
+                        val palette = Expressive
+                        Modifier
+                            .background(palette.ambientCardColor())
+                            .border(1.dp, palette.outlineVariant.copy(alpha = 0.45f), shape)
+                    } else {
+                        Modifier.background(Ink.copy(alpha = 0.07f))
+                    },
+                ),
             content = { content() },
         )
     }
@@ -864,8 +928,13 @@ internal fun SettingsSection(title: String?, content: @Composable () -> Unit) {
 
 @Composable
 internal fun SettingsDivider() {
+    val color = if (isExpressiveUi()) {
+        Expressive.outlineVariant.copy(alpha = 0.45f)
+    } else {
+        Ink.copy(alpha = 0.06f)
+    }
     androidx.compose.material3.HorizontalDivider(
-        color = Ink.copy(alpha = 0.06f),
+        color = color,
         // Indented to where the words start, not to the card's edge: a line
         // that runs under the icons cuts the column of them in half.
         modifier = Modifier.padding(start = ROW_TEXT_START, end = 18.dp),
@@ -882,6 +951,19 @@ internal fun SettingsDivider() {
  */
 @Composable
 internal fun RowIcon(icon: ImageVector) {
+    if (isExpressiveUi()) {
+        val palette = Expressive
+        Box(
+            Modifier
+                .size(30.dp)
+                .clip(RoundedCornerShape(11.dp))
+                .background(palette.secondaryContainer),
+            contentAlignment = Alignment.Center,
+        ) {
+            Icon(icon, contentDescription = null, tint = palette.onSecondaryContainer, modifier = Modifier.size(17.dp))
+        }
+        return
+    }
     val accent = settingsAccent()
     Box(
         Modifier
@@ -946,6 +1028,45 @@ internal fun SettingsChoiceRow(
     icon: ImageVector? = null,
     onClick: () -> Unit,
 ) {
+    if (isExpressiveUi()) {
+        val palette = Expressive
+        val cookieShape = remember { ScallopedCookieShape(8, 0.085f) }
+        Row(
+            Modifier
+                .fillMaxWidth()
+                .background(if (selected) palette.secondaryContainer.copy(alpha = 0.45f) else Color.Transparent)
+                .clickable(onClick = onClick)
+                .padding(horizontal = 18.dp, vertical = 12.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            icon?.let { RowIcon(it) }
+            Text(
+                label,
+                style = MaterialTheme.typography.bodyLarge,
+                fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
+                color = if (selected) palette.onSurface else palette.onSurfaceVariant,
+                modifier = Modifier.weight(1f),
+            )
+            if (selected) {
+                Box(
+                    Modifier
+                        .size(24.dp)
+                        .clip(cookieShape)
+                        .background(palette.primary),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Icon(
+                        PhosphorIcons.Regular.Check,
+                        contentDescription = null,
+                        tint = palette.onPrimary,
+                        modifier = Modifier.size(13.dp),
+                    )
+                }
+            }
+        }
+        return
+    }
     Row(
         Modifier
             .fillMaxWidth()
@@ -1030,6 +1151,13 @@ internal fun PlainSlider(
 /** The same trade as [PlainSlider], for a switch. */
 @Composable
 internal fun PlainToggle(checked: Boolean, onChange: (Boolean) -> Unit) {
+    if (dev.lelonio.square.ui.theme.isExpressiveUi()) {
+        dev.lelonio.square.ui.glass.ExpressiveSwitch(
+            checked = checked,
+            onCheckedChange = onChange,
+        )
+        return
+    }
     val accent = settingsAccent()
     val knob by androidx.compose.animation.core.animateDpAsState(
         if (checked) 22.dp else 2.dp,

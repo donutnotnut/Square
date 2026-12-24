@@ -75,8 +75,11 @@ import dev.lelonio.square.ui.components.Artwork
 import dev.lelonio.square.ui.glass.LiquidButton
 import dev.lelonio.square.ui.glass.pressable
 import dev.lelonio.square.ui.player.GlassFilm
+import dev.lelonio.square.ui.theme.Expressive
 import dev.lelonio.square.ui.theme.Ink
 import dev.lelonio.square.ui.theme.InkDim
+import dev.lelonio.square.ui.theme.ambientCardColor
+import dev.lelonio.square.ui.theme.isExpressiveUi
 import dev.lelonio.square.ui.theme.softShadow
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.ui.platform.LocalContext
@@ -90,6 +93,7 @@ import dev.lelonio.square.ui.glass.backdrop.backdrops.rememberLayerBackdrop
 import dev.lelonio.square.ui.glass.backdrop.backdrops.rememberBackdropFreeze
 import com.adamglin.PhosphorIcons
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.ui.text.font.FontWeight
 import com.adamglin.phosphoricons.Fill
 import com.adamglin.phosphoricons.fill.PushPin
@@ -192,6 +196,8 @@ fun LibraryScreen(
     /** Whether those were played from Spotify, rather than YouTube Music. */
     listeningFromSpotify: Boolean = true,
     backdrop: Backdrop,
+    /** Currently playing playlist/album URI, if any, for expressive active row highlight. */
+    activeContextUri: String? = null,
 ) {
     when (state) {
         // The same page the home tab shows signed out, mark and all: the two
@@ -524,11 +530,13 @@ fun LibraryScreen(
                         }
 
                         items(rows, key = { "pl_${it.uri}" }) { playlist ->
+                            val isActive = activeContextUri != null && playlist.uri == activeContextUri
                             if (reorderingPinned && playlist.uri in pinned) {
                                 ReorderableItem(gridReorder, key = "pl_${playlist.uri}") { dragging ->
                                     GridTile(
                                         playlist,
                                         pinned = true,
+                                        active = isActive,
                                         onClick = { open(playlist, artists, onOpenPlaylist, onOpenArtist) },
                                         onLongClick = null,
                                         lifted = dragging,
@@ -547,6 +555,7 @@ fun LibraryScreen(
                                     GridTile(
                                         playlist,
                                         pinned = playlist.uri in pinned,
+                                        active = isActive,
                                         onClick = { open(playlist, artists, onOpenPlaylist, onOpenArtist) },
                                         onLongClick = if (canEdit) {
                                             { onPlaylistMenu(playlist) }
@@ -562,7 +571,7 @@ fun LibraryScreen(
                     Layout.LIST -> LazyColumn(
                         state = listState,
                         contentPadding = listPadding,
-                        verticalArrangement = Arrangement.spacedBy(4.dp),
+                        verticalArrangement = Arrangement.spacedBy(if (isExpressiveUi()) 8.dp else 4.dp),
                         modifier = Modifier
                             .fillMaxSize()
                             .topFade { scrolledAway(listState.firstVisibleItemIndex, listState.firstVisibleItemScrollOffset) }
@@ -607,11 +616,13 @@ fun LibraryScreen(
                         }
 
                         items(rows, key = { "pl_${it.uri}" }) { playlist ->
+                            val isActive = activeContextUri != null && playlist.uri == activeContextUri
                             if (reorderingPinned && playlist.uri in pinned) {
                                 ReorderableItem(listReorder, key = "pl_${playlist.uri}") { dragging ->
                                     ListRow(
                                         playlist,
                                         pinned = true,
+                                        active = isActive,
                                         onClick = { open(playlist, artists, onOpenPlaylist, onOpenArtist) },
                                         onLongClick = null,
                                         lifted = dragging,
@@ -630,6 +641,7 @@ fun LibraryScreen(
                                     ListRow(
                                         playlist,
                                         pinned = playlist.uri in pinned,
+                                        active = isActive,
                                         onClick = { open(playlist, artists, onOpenPlaylist, onOpenArtist) },
                                         onLongClick = if (canEdit) {
                                             { onPlaylistMenu(playlist) }
@@ -796,6 +808,7 @@ private fun Header(
                 .padding(start = 24.dp, end = 20.dp, top = 18.dp),
             verticalAlignment = Alignment.Bottom,
         ) {
+            val expressive = isExpressiveUi()
             Column(Modifier.weight(1f)) {
                 // Counting whatever the chips are showing, and saying so: the
                 // same number labelled "playlists" under the albums chip is a
@@ -804,20 +817,30 @@ private fun Header(
                     stringResource(filter.count, count),
                     modifier = Modifier.arrives("overline"),
                     style = MaterialTheme.typography.labelLarge,
-                    color = InkDim,
+                    color = if (expressive) Expressive.primary else InkDim,
                 )
                 Box(
                     Modifier
                         .arrives("title")
-                        .padding(top = 10.dp)
+                        .padding(top = if (expressive) 4.dp else 10.dp)
                         .height(44.dp),
                     contentAlignment = Alignment.CenterStart,
                 ) {
-                    dev.lelonio.square.ui.components.SquareTitle(
-                        stringResource(R.string.library),
-                        height = dev.lelonio.square.ui.components.TITLE_HEIGHT,
-                        modifier = Modifier.offset(y = -dev.lelonio.square.ui.components.TITLE_HEIGHT * 0.05f),
-                    )
+                    if (expressive) {
+                        Text(
+                            text = stringResource(R.string.library),
+                            style = MaterialTheme.typography.displayLarge,
+                            color = Expressive.onSurface,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    } else {
+                        dev.lelonio.square.ui.components.SquareTitle(
+                            stringResource(R.string.library),
+                            height = dev.lelonio.square.ui.components.TITLE_HEIGHT,
+                            modifier = Modifier.offset(y = -dev.lelonio.square.ui.components.TITLE_HEIGHT * 0.05f),
+                        )
+                    }
                 }
             }
 
@@ -926,16 +949,91 @@ private fun GridTile(
     pinned: Boolean,
     onClick: () -> Unit,
     onLongClick: (() -> Unit)?,
+    /** Currently playing / active playlist or album highlight. */
+    active: Boolean = false,
     /** Held while dragged, a little larger. */
     lifted: Boolean = false,
     /** Where it is held to drag it, while the pins are being reordered. */
     dragHandle: Modifier? = null,
 ) {
     dev.lelonio.square.ui.perf.PrefetchPageTint(playlist.uri, playlist.name)
+    val expressive = isExpressiveUi()
     val lift by androidx.compose.animation.core.animateFloatAsState(if (lifted) 1f else 0f, label = "tile lift")
     // A tap on the name opens the page out of the cover too; see PageMorph.
     val area = remember { dev.lelonio.square.ui.PageArea() }
     androidx.compose.runtime.CompositionLocalProvider(dev.lelonio.square.ui.LocalPageArea provides area) {
+    if (expressive) {
+        val palette = Expressive
+        val shape = RoundedCornerShape(20.dp)
+        val isLiked = playlist.uri.endsWith(":collection") ||
+            playlist.uri == dev.lelonio.square.data.DownloadStore.LIKED ||
+            playlist.uri == "ytmusic:liked"
+        val elevated = pinned || isLiked
+        val cardColor = when {
+            active || lifted -> palette.secondaryContainer.copy(alpha = 0.45f)
+            elevated -> palette.ambientCardColor(elevated = true)
+            else -> palette.ambientCardColor()
+        }
+        val borderColor = when {
+            active || lifted -> palette.primary.copy(alpha = 0.45f)
+            elevated -> palette.primary.copy(alpha = 0.28f)
+            else -> palette.outlineVariant.copy(alpha = 0.45f)
+        }
+        Column(
+            Modifier
+                .graphicsLayer {
+                    scaleX = 1f + 0.04f * lift
+                    scaleY = 1f + 0.04f * lift
+                }
+                .clip(shape)
+                .background(cardColor)
+                .border(1.dp, borderColor, shape)
+                .pageArea(area, corner = 20.dp, whole = false)
+                .pressable(onClick, shape = shape, onLongClick = onLongClick)
+                .padding(10.dp),
+        ) {
+            Box {
+                Artwork(
+                    url = playlist.artworkUrl,
+                    title = playlist.name,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .aspectRatio(1f),
+                    corner = 14.dp,
+                    decodeSize = 220.dp,
+                )
+                if (dragHandle != null) {
+                    Icon(
+                        PhosphorIcons.Regular.DotsSixVertical,
+                        contentDescription = stringResource(R.string.queue_reorder),
+                        tint = palette.onSecondaryContainer,
+                        modifier = Modifier
+                            .align(Alignment.TopEnd)
+                            .then(dragHandle)
+                            .padding(8.dp)
+                            .clip(CircleShape)
+                            .background(palette.secondaryContainer.copy(alpha = 0.85f))
+                            .padding(8.dp)
+                            .size(18.dp),
+                    )
+                }
+            }
+            Row(
+                Modifier.padding(top = 10.dp, start = 2.dp, end = 2.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                if (pinned) PinMark(Modifier.padding(end = 6.dp))
+                Text(
+                    modifier = Modifier.arrives("caption"),
+                    text = playlist.name,
+                    style = MaterialTheme.typography.titleMedium,
+                    color = if (active) palette.primary else palette.onSurface,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+        }
+    } else {
     Column(
         Modifier
             .graphicsLayer {
@@ -985,6 +1083,7 @@ private fun GridTile(
         }
     }
     }
+    }
 }
 
 @Composable
@@ -993,16 +1092,93 @@ private fun ListRow(
     pinned: Boolean,
     onClick: () -> Unit,
     onLongClick: (() -> Unit)?,
+    /** Currently playing / active playlist or album highlight. */
+    active: Boolean = false,
     /** Held while dragged, on a card of its own. */
     lifted: Boolean = false,
     /** Where it is held to drag it, while the pins are being reordered. */
     dragHandle: Modifier? = null,
 ) {
     dev.lelonio.square.ui.perf.PrefetchPageTint(playlist.uri, playlist.name)
+    val expressive = isExpressiveUi()
     val lift by androidx.compose.animation.core.animateFloatAsState(if (lifted) 1f else 0f, label = "row lift")
     // The page grows out of the whole row; see PageMorph.
     val area = remember { dev.lelonio.square.ui.PageArea() }
     androidx.compose.runtime.CompositionLocalProvider(dev.lelonio.square.ui.LocalPageArea provides area) {
+    if (expressive) {
+        val palette = Expressive
+        val shape = RoundedCornerShape(20.dp)
+        val isLiked = playlist.uri.endsWith(":collection") ||
+            playlist.uri == dev.lelonio.square.data.DownloadStore.LIKED ||
+            playlist.uri == "ytmusic:liked"
+        val elevated = pinned || isLiked
+        val rowColor = when {
+            active || lifted -> palette.secondaryContainer.copy(alpha = 0.45f)
+            elevated -> palette.ambientCardColor(elevated = true)
+            else -> palette.ambientCardColor()
+        }
+        val borderColor = when {
+            active || lifted -> palette.primary.copy(alpha = 0.45f)
+            elevated -> palette.primary.copy(alpha = 0.28f)
+            else -> palette.outlineVariant.copy(alpha = 0.45f)
+        }
+        val titleColor = if (active) palette.primary else palette.onSurface
+        Row(
+            Modifier
+                .arrives("row")
+                .fillMaxWidth()
+                .clip(shape)
+                .background(rowColor)
+                .border(1.dp, borderColor, shape)
+                .pageArea(area, corner = 20.dp, whole = true)
+                .pressable(
+                    onClick,
+                    shape = shape,
+                    pressedScale = 0.98f,
+                    onLongClick = onLongClick,
+                )
+                .padding(horizontal = 12.dp, vertical = 10.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Artwork(
+                url = playlist.artworkUrl,
+                title = playlist.name,
+                modifier = Modifier.size(52.dp),
+                corner = 14.dp,
+                decodeSize = 52.dp,
+            )
+            Text(
+                playlist.name,
+                style = MaterialTheme.typography.titleMedium,
+                color = titleColor,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.arrives("caption")
+                    .padding(start = 16.dp)
+                    .weight(1f)
+                    .then(
+                        area.name(
+                            playlist.name,
+                            MaterialTheme.typography.titleMedium,
+                            titleColor,
+                            dev.lelonio.square.ui.theme.pageGround(),
+                        ),
+                    ),
+            )
+            if (pinned) PinMark()
+            if (dragHandle != null) {
+                Icon(
+                    PhosphorIcons.Regular.DotsSixVertical,
+                    contentDescription = stringResource(R.string.queue_reorder),
+                    tint = palette.onSurfaceVariant,
+                    modifier = dragHandle
+                        .padding(start = 4.dp)
+                        .padding(8.dp)
+                        .size(20.dp),
+                )
+            }
+        }
+    } else {
     Row(
         Modifier
             .arrives("row")
@@ -1062,6 +1238,7 @@ private fun ListRow(
         }
     }
     }
+    }
 }
 
 /** Which entries are made yet, on a library coming back from a page. */
@@ -1106,7 +1283,8 @@ private fun Staged(
 /** A tile without its cover: the same size, so nothing moves when it comes. */
 @Composable
 private fun BareGridTile(playlist: CatalogPlaylist, pinned: Boolean) {
-    Column {
+    val expressive = isExpressiveUi()
+    Column(if (expressive) Modifier.padding(10.dp) else Modifier) {
         Spacer(Modifier.fillMaxWidth().aspectRatio(1f))
         Row(
             Modifier.padding(top = 10.dp, start = 2.dp, end = 2.dp),
@@ -1126,7 +1304,15 @@ private fun BareGridTile(playlist: CatalogPlaylist, pinned: Boolean) {
 /** A row without its cover; see [BareGridTile]. */
 @Composable
 private fun BareListRow(playlist: CatalogPlaylist, pinned: Boolean) {
-    Row(Modifier.fillMaxWidth().padding(vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
+    val expressive = isExpressiveUi()
+    Row(
+        if (expressive) {
+            Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 10.dp)
+        } else {
+            Modifier.fillMaxWidth().padding(vertical = 8.dp)
+        },
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
         Spacer(Modifier.size(52.dp))
         Text(
             playlist.name,
@@ -1145,7 +1331,7 @@ private fun PinMark(modifier: Modifier = Modifier) {
     Icon(
         PhosphorIcons.Fill.PushPin,
         contentDescription = stringResource(R.string.pinned),
-        tint = InkDim,
+        tint = if (isExpressiveUi()) Expressive.primary else InkDim,
         modifier = modifier.arrives("chip").size(14.dp),
     )
 }
@@ -1189,6 +1375,7 @@ private fun ArtistShelf(
     artists: List<dev.lelonio.square.data.SearchItem>,
     onOpen: (dev.lelonio.square.data.SearchItem) -> Unit,
 ) {
+    val expressive = isExpressiveUi()
     val uniqueArtists = remember(artists) { artists.distinctBy { it.uri } }
     androidx.compose.runtime.CompositionLocalProvider(
         dev.lelonio.square.ui.components.LocalCoverKind provides "artist",
@@ -1197,37 +1384,70 @@ private fun ArtistShelf(
         Text(
             stringResource(R.string.artists_you_follow),
             style = MaterialTheme.typography.titleSmall,
-            color = Ink,
+            color = if (expressive) Expressive.onSurface else Ink,
             modifier = Modifier.arrives("caption").padding(start = 4.dp, bottom = 10.dp),
         )
-        val uniqueArtists = remember(artists) { artists.distinctBy { it.uri } }
-        LazyRow(horizontalArrangement = Arrangement.spacedBy(14.dp)) {
+        LazyRow(horizontalArrangement = Arrangement.spacedBy(if (expressive) 10.dp else 14.dp)) {
             items(uniqueArtists, key = { "artist_${it.uri}" }) { artist ->
-                Column(
-                    Modifier
-                        .width(76.dp)
-                        .pressable({ onOpen(artist) }),
-                    horizontalAlignment = Alignment.CenterHorizontally,
-                ) {
-                    Artwork(
-                        url = artist.artworkUrl,
-                        title = artist.title,
-                        modifier = Modifier
-                            .size(72.dp)
-                            .clip(CircleShape)
-                            .softShadow(CircleShape, elevation = 10.dp),
-                        corner = 36.dp,
-                        decodeSize = 72.dp,
-                    )
-                    Text(
-                        artist.title,
-                        style = MaterialTheme.typography.labelMedium,
-                        color = Ink,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                        textAlign = TextAlign.Center,
-                        modifier = Modifier.arrives("caption").padding(top = 8.dp),
-                    )
+                if (expressive) {
+                    val palette = Expressive
+                    val cardShape = RoundedCornerShape(20.dp)
+                    Column(
+                        Modifier
+                            .width(92.dp)
+                            .clip(cardShape)
+                            .background(palette.ambientCardColor())
+                            .border(1.dp, palette.outlineVariant.copy(alpha = 0.45f), cardShape)
+                            .pressable({ onOpen(artist) }, shape = cardShape)
+                            .padding(horizontal = 10.dp, vertical = 10.dp),
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                    ) {
+                        Artwork(
+                            url = artist.artworkUrl,
+                            title = artist.title,
+                            modifier = Modifier
+                                .size(68.dp)
+                                .clip(CircleShape),
+                            corner = 34.dp,
+                            decodeSize = 72.dp,
+                        )
+                        Text(
+                            artist.title,
+                            style = MaterialTheme.typography.labelMedium,
+                            color = palette.onSurface,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            textAlign = TextAlign.Center,
+                            modifier = Modifier.arrives("caption").padding(top = 8.dp),
+                        )
+                    }
+                } else {
+                    Column(
+                        Modifier
+                            .width(76.dp)
+                            .pressable({ onOpen(artist) }),
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                    ) {
+                        Artwork(
+                            url = artist.artworkUrl,
+                            title = artist.title,
+                            modifier = Modifier
+                                .size(72.dp)
+                                .clip(CircleShape)
+                                .softShadow(CircleShape, elevation = 10.dp),
+                            corner = 36.dp,
+                            decodeSize = 72.dp,
+                        )
+                        Text(
+                            artist.title,
+                            style = MaterialTheme.typography.labelMedium,
+                            color = Ink,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            textAlign = TextAlign.Center,
+                            modifier = Modifier.arrives("caption").padding(top = 8.dp),
+                        )
+                    }
                 }
             }
         }

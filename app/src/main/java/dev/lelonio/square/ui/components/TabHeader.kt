@@ -1,5 +1,7 @@
 package dev.lelonio.square.ui.components
 
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -9,10 +11,12 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.ui.draw.clip
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.graphicsLayer
@@ -20,7 +24,10 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import dev.lelonio.square.ui.glass.pressable
+import dev.lelonio.square.ui.theme.Expressive
 import dev.lelonio.square.ui.theme.InkDim
+import dev.lelonio.square.ui.theme.ScallopedCookieShape
+import dev.lelonio.square.ui.theme.isExpressiveUi
 
 /**
  * Who is listening, and on which service: the home page's provenance line and
@@ -54,6 +61,7 @@ fun TabHeader(
     /** The page's own buttons; null takes the account's picture. */
     trailing: (@Composable RowScope.() -> Unit)? = null,
 ) {
+    val expressive = isExpressiveUi()
     val account = LocalTabAccount.current
     val line = overline ?: account?.let {
         listOf(it.service, it.name.takeIf { name -> name.isNotBlank() }).filterNotNull().joinToString(" · ")
@@ -69,7 +77,7 @@ fun TabHeader(
                 Text(
                     line ?: " ",
                     style = MaterialTheme.typography.labelLarge,
-                    color = InkDim,
+                    color = if (expressive) Expressive.primary else InkDim,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                     modifier = Modifier.arrives("overline").graphicsLayer { alpha = if (line == null) 0f else 1f },
@@ -77,17 +85,27 @@ fun TabHeader(
                 Box(
                     Modifier
                         .arrives("title")
-                        .padding(top = 10.dp)
+                        .padding(top = if (expressive) 4.dp else 10.dp)
                         .height(44.dp),
                     contentAlignment = Alignment.CenterStart,
                 ) {
-                    // Raised by half the accents' room, so the capitals sit
-                    // where the wordmark's do in a row of this height.
-                    SquareTitle(
-                        title,
-                        height = TITLE_HEIGHT,
-                        modifier = Modifier.offset(y = -TITLE_HEIGHT * 0.05f),
-                    )
+                    if (expressive) {
+                        Text(
+                            text = title,
+                            style = MaterialTheme.typography.displayLarge,
+                            color = Expressive.onSurface,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    } else {
+                        // Raised by half the accents' room, so the capitals sit
+                        // where the wordmark's do in a row of this height.
+                        SquareTitle(
+                            title,
+                            height = TITLE_HEIGHT,
+                            modifier = Modifier.offset(y = -TITLE_HEIGHT * 0.05f),
+                        )
+                    }
                 }
             }
             Row(
@@ -97,17 +115,40 @@ fun TabHeader(
                 if (trailing != null) {
                     trailing()
                 } else if (account != null) {
-                    // The way into the settings, as on the home page.
-                    ProfilePicture(
-                        url = account.avatarUrl,
-                        name = account.name,
-                        size = 46.dp,
-                        modifier = Modifier
-                            .size(46.dp)
-                            .clip(androidx.compose.foundation.shape.CircleShape)
-                            .pressable(account.onOpenSettings, pressedScale = 0.90f),
-                        decodeSize = 46.dp,
-                    )
+                    if (expressive) {
+                        val cookieShape = remember { ScallopedCookieShape(lobes = 10, amplitude = 0.055f) }
+                        Box(
+                            modifier = Modifier
+                                .size(48.dp)
+                                .clip(cookieShape)
+                                .background(Expressive.primaryContainer)
+                                .border(1.2.dp, Expressive.primary.copy(alpha = 0.35f), cookieShape)
+                                .pressable(account.onOpenSettings, pressedScale = 0.90f),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            ProfilePicture(
+                                url = account.avatarUrl,
+                                name = account.name,
+                                size = 40.dp,
+                                modifier = Modifier
+                                    .size(40.dp)
+                                    .clip(CircleShape),
+                                decodeSize = 40.dp,
+                            )
+                        }
+                    } else {
+                        // The way into the settings, as on the home page.
+                        ProfilePicture(
+                            url = account.avatarUrl,
+                            name = account.name,
+                            size = 46.dp,
+                            modifier = Modifier
+                                .size(46.dp)
+                                .clip(androidx.compose.foundation.shape.CircleShape)
+                                .pressable(account.onOpenSettings, pressedScale = 0.90f),
+                            decodeSize = 46.dp,
+                        )
+                    }
                 }
             }
         }

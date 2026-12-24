@@ -16,8 +16,10 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.compose.foundation.border
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.spring
+import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.interaction.MutableInteractionSource
@@ -111,6 +113,9 @@ fun FloatingMiniPlayer(
     val fold = (collapseProgress ?: if (inline) 1f else 0f).coerceIn(0f, 1f)
     val artSize = androidx.compose.ui.unit.lerp(ArtSize, 36.dp, fold)
     val controlSize = androidx.compose.ui.unit.lerp(ControlSize, 36.dp, fold)
+    val expressive = dev.lelonio.square.ui.theme.isExpressiveUi()
+    val palette = if (expressive) dev.lelonio.square.ui.theme.Expressive else null
+    val effectiveContentColor = palette?.onSurface ?: contentColor
     val scope = rememberCoroutineScope()
     val layoutDirection = LocalLayoutDirection.current
 
@@ -222,13 +227,13 @@ fun FloatingMiniPlayer(
                 DjVoice(
                     Modifier
                         .size(artSize)
-                        .clip(androidx.compose.foundation.shape.RoundedCornerShape(9.dp)),
+                        .clip(androidx.compose.foundation.shape.RoundedCornerShape(if (expressive) 14.dp else 9.dp)),
                 )
             } else Artwork(
                 url = state.artworkUrl,
                 title = state.title,
                 modifier = Modifier.size(artSize).morphThumbnail(),
-                corner = 9.dp,
+                corner = if (expressive) 14.dp else 9.dp,
                 decodeSize = ArtSize,
             )
 
@@ -259,18 +264,34 @@ fun FloatingMiniPlayer(
                 val stream by dev.lelonio.square.playback.StreamQuality.label
                     .collectAsStateWithLifecycle()
                 if (stream == "FLAC" && remoteLabel == null) {
-                    Text(
-                        "FLAC",
-                        fontSize = 9.sp,
-                        lineHeight = 9.sp,
-                        fontWeight = androidx.compose.ui.text.font.FontWeight.Bold,
-                        color = contentColor.copy(alpha = 0.75f),
-                        maxLines = 1,
-                        modifier = Modifier
-                            .padding(start = 6.dp)
-                            .border(1.dp, contentColor.copy(alpha = 0.45f), androidx.compose.foundation.shape.RoundedCornerShape(4.dp))
-                            .padding(horizontal = 4.dp, vertical = 1.dp),
-                    )
+                    if (expressive && palette != null) {
+                        Text(
+                            "FLAC",
+                            fontSize = 9.sp,
+                            lineHeight = 9.sp,
+                            fontWeight = androidx.compose.ui.text.font.FontWeight.ExtraBold,
+                            color = palette.onTertiaryContainer,
+                            maxLines = 1,
+                            modifier = Modifier
+                                .padding(start = 6.dp)
+                                .clip(androidx.compose.foundation.shape.CircleShape)
+                                .background(palette.tertiaryContainer)
+                                .padding(horizontal = 6.dp, vertical = 2.dp),
+                        )
+                    } else {
+                        Text(
+                            "FLAC",
+                            fontSize = 9.sp,
+                            lineHeight = 9.sp,
+                            fontWeight = androidx.compose.ui.text.font.FontWeight.Bold,
+                            color = contentColor.copy(alpha = 0.75f),
+                            maxLines = 1,
+                            modifier = Modifier
+                                .padding(start = 6.dp)
+                                .border(1.dp, contentColor.copy(alpha = 0.45f), androidx.compose.foundation.shape.RoundedCornerShape(4.dp))
+                                .padding(horizontal = 4.dp, vertical = 1.dp),
+                        )
+                    }
                 }
                 }
                 Row(verticalAlignment = Alignment.CenterVertically) {
@@ -333,6 +354,38 @@ fun FloatingMiniPlayer(
                 }
             }
 
+            if (expressive && palette != null) {
+                val morphCorner by animateDpAsState(
+                    targetValue = if (state.wantsPlay) 12.dp else controlSize / 2,
+                    animationSpec = dev.lelonio.square.ui.theme.ExpressiveMotion.spatialSpring(),
+                    label = "miniPlayMorph",
+                )
+                val playShape = androidx.compose.foundation.shape.RoundedCornerShape(morphCorner)
+                Box(
+                    modifier = Modifier
+                        .size(controlSize)
+                        .clip(playShape)
+                        .background(palette.primary, playShape)
+                        .clickable(onClick = onTogglePlay),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    if (state.isBuffering) {
+                        CircularProgressIndicator(
+                            color = palette.onPrimary.copy(alpha = 0.6f),
+                            strokeWidth = 1.8.dp,
+                            modifier = Modifier.size(androidx.compose.ui.unit.lerp(30.dp, 26.dp, fold)),
+                        )
+                    }
+                    Icon(
+                        if (state.wantsPlay) PhosphorIcons.Fill.Pause else PhosphorIcons.Fill.Play,
+                        contentDescription = stringResource(
+                            if (state.wantsPlay) R.string.pause else R.string.play,
+                        ),
+                        tint = palette.onPrimary,
+                        modifier = Modifier.size(androidx.compose.ui.unit.lerp(20.dp, 18.dp, fold)),
+                    )
+                }
+            } else {
             IconButton(
                 onClick = onTogglePlay,
                 modifier = Modifier.size(controlSize),
@@ -359,6 +412,7 @@ fun FloatingMiniPlayer(
                     )
                 }
             }
+            }
         }
 
         // The old bar's own hairline, back where the wave was: a coloured line
@@ -369,12 +423,12 @@ fun FloatingMiniPlayer(
                 val duration = state.durationMs
                 if (duration > 0) (positionMs.value.toFloat() / duration).coerceIn(0f, 1f) else 0f
             },
-            trackColor = contentColor.copy(alpha = 0.18f),
+            trackColor = if (expressive && palette != null) palette.secondaryContainer else effectiveContentColor.copy(alpha = 0.18f),
             modifier = Modifier
                 .align(Alignment.BottomStart)
                 .fillMaxWidth()
                 .padding(horizontal = 14.dp)
-                .height(2.dp),
+                .height(if (expressive) 3.dp else 2.dp),
         )
     }
 }

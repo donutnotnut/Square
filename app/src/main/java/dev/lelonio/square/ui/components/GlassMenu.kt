@@ -59,6 +59,10 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.draw.shadow
+import dev.lelonio.square.ui.theme.Expressive
+import dev.lelonio.square.ui.theme.ExpressiveMotion
+import dev.lelonio.square.ui.theme.isExpressiveUi
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.isSpecified
 import androidx.compose.ui.graphics.TransformOrigin
@@ -119,22 +123,47 @@ fun GlassMenu(
             exit = scaleOut(tween(130), targetScale = 0.9f, transformOrigin = TopEnd) +
                 fadeOut(tween(110)),
         ) {
-            val shape = RoundedCornerShape(20.dp)
-            // Opaque, because a popup is its own window and cannot sample a
-            // layer belonging to another one — see the note on this function.
-            // What it can do is be the same colour as the menu that does have
-            // glass, so the two read as one thing rather than two designs: the
-            // settings' own tint, over a base dark enough to stand alone.
-            Column(
-                Modifier
-                    .width(MENU_WIDTH)
-                    .clip(shape)
-                    .background(MenuSurface)
-                    .background(menuFilm())
-                    .border(1.dp, MenuEdge, shape)
-                    .padding(vertical = 6.dp),
-                content = content,
-            )
+            if (isExpressiveUi()) {
+                val palette = Expressive
+                val shape = RoundedCornerShape(24.dp)
+                Column(
+                    Modifier
+                        .width(MENU_WIDTH)
+                        .shadow(
+                            elevation = 14.dp,
+                            shape = shape,
+                            clip = false,
+                            ambientColor = Color.Black.copy(alpha = if (palette.dark) 0.34f else 0.12f),
+                            spotColor = Color.Black.copy(alpha = if (palette.dark) 0.40f else 0.16f),
+                        )
+                        .clip(shape)
+                        .background(palette.surfaceContainerHigh, shape)
+                        .border(
+                            0.8.dp,
+                            palette.outlineVariant.copy(alpha = if (palette.dark) 0.42f else 0.52f),
+                            shape,
+                        )
+                        .padding(vertical = 8.dp),
+                    content = content,
+                )
+            } else {
+                val shape = RoundedCornerShape(20.dp)
+                // Opaque, because a popup is its own window and cannot sample a
+                // layer belonging to another one — see the note on this function.
+                // What it can do is be the same colour as the menu that does have
+                // glass, so the two read as one thing rather than two designs: the
+                // settings' own tint, over a base dark enough to stand alone.
+                Column(
+                    Modifier
+                        .width(MENU_WIDTH)
+                        .clip(shape)
+                        .background(MenuSurface)
+                        .background(menuFilm())
+                        .border(1.dp, MenuEdge, shape)
+                        .padding(vertical = 6.dp),
+                    content = content,
+                )
+            }
         }
     }
 }
@@ -147,6 +176,27 @@ fun GlassMenuItem(
     destructive: Boolean = false,
     onClick: () -> Unit,
 ) {
+    if (isExpressiveUi()) {
+        val tint = if (destructive) MaterialTheme.colorScheme.error else Expressive.onSurface
+        Row(
+            Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 6.dp, vertical = 1.dp)
+                .clip(RoundedCornerShape(14.dp))
+                .clickable(onClick = onClick)
+                .padding(horizontal = 14.dp, vertical = 12.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Icon(icon, contentDescription = null, tint = tint, modifier = Modifier.size(20.dp))
+            Text(
+                label,
+                style = MaterialTheme.typography.bodyLarge,
+                color = tint,
+                modifier = Modifier.padding(start = 14.dp),
+            )
+        }
+        return
+    }
     // The app's ink, not white: on the light side the menu is pale, and
     // white rows on it could not be read.
     val tint = if (destructive) MaterialTheme.colorScheme.error else GlassInk
@@ -235,21 +285,46 @@ fun BoxScope.GlassIconMenu(
             .align(Alignment.TopStart)
             .offset { anchor },
     ) {
-        val shape = ContinuousCapsule()
-        GlassSurface(
-            backdrop = backdrop,
-            shape = shape,
-            surfaceColor = CapsuleFilm,
-            modifier = Modifier
-                .height(54.dp)
-                .clip(shape)
-                .softShadow(shape, elevation = 18.dp, spot = 0.3f),
-        ) {
+        if (isExpressiveUi()) {
+            val palette = Expressive
             Row(
-                Modifier.padding(horizontal = 6.dp),
+                Modifier
+                    .height(54.dp)
+                    .shadow(
+                        elevation = 12.dp,
+                        shape = CircleShape,
+                        clip = false,
+                        ambientColor = Color.Black.copy(alpha = if (palette.dark) 0.32f else 0.10f),
+                        spotColor = Color.Black.copy(alpha = if (palette.dark) 0.38f else 0.14f),
+                    )
+                    .clip(CircleShape)
+                    .background(palette.surfaceContainerHigh, CircleShape)
+                    .border(
+                        0.8.dp,
+                        palette.outlineVariant.copy(alpha = if (palette.dark) 0.42f else 0.52f),
+                        CircleShape,
+                    )
+                    .padding(horizontal = 6.dp),
                 verticalAlignment = Alignment.CenterVertically,
                 content = content,
             )
+        } else {
+            val shape = ContinuousCapsule()
+            GlassSurface(
+                backdrop = backdrop,
+                shape = shape,
+                surfaceColor = CapsuleFilm,
+                modifier = Modifier
+                    .height(54.dp)
+                    .clip(shape)
+                    .softShadow(shape, elevation = 18.dp, spot = 0.3f),
+            ) {
+                Row(
+                    Modifier.padding(horizontal = 6.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    content = content,
+                )
+            }
         }
     }
 }
@@ -261,6 +336,11 @@ fun GlassIconMenuItem(
     destructive: Boolean = false,
     onClick: () -> Unit,
 ) {
+    val tint = when {
+        destructive -> MaterialTheme.colorScheme.error
+        isExpressiveUi() -> Expressive.onSurface
+        else -> GlassInk
+    }
     Box(
         Modifier
             .size(48.dp)
@@ -271,7 +351,7 @@ fun GlassIconMenuItem(
         Icon(
             icon,
             contentDescription = description,
-            tint = if (destructive) MaterialTheme.colorScheme.error else GlassInk,
+            tint = tint,
             modifier = Modifier.size(21.dp),
         )
     }
@@ -314,6 +394,11 @@ fun BoxScope.GlassChoiceMenu(
     upward: Boolean = false,
     content: @Composable ColumnScope.() -> Unit,
 ) {
+    if (isExpressiveUi()) {
+        if (trigger != null) androidx.compose.runtime.SideEffect { trigger.morph = null }
+        ExpressiveChoiceMenu(visible, anchor, onDismiss, width, upward, content)
+        return
+    }
     // The morph uses the large multi-shape AGSL program. If this GPU rejected
     // it, retain the prior glass menu rather than leaving choices unpainted.
     if (!LiquidGlassRenderer.enabled) {
@@ -558,6 +643,91 @@ fun BoxScope.GlassChoiceMenu(
                     .size(tw.dp, th.dp)
                     .glassMenuTriggerContent(trigger, inMenu = true),
             ) { iconContent() }
+        }
+    }
+}
+
+/** Material 3 Expressive tonal choice menu: crisp 24dp surfaceContainerHigh card with spring pop. */
+@Composable
+private fun BoxScope.ExpressiveChoiceMenu(
+    visible: Boolean,
+    anchor: IntRect,
+    onDismiss: () -> Unit,
+    width: androidx.compose.ui.unit.Dp,
+    upward: Boolean,
+    content: @Composable ColumnScope.() -> Unit,
+) {
+    val palette = Expressive
+    val density = LocalDensity.current
+    val window = androidx.compose.ui.platform.LocalWindowInfo.current.containerSize
+    var menuHeight by remember { mutableIntStateOf(0) }
+    val touch = rememberMenuTouch()
+    androidx.compose.runtime.SideEffect { touch.accepting = visible }
+    val widthPx = with(density) { width.roundToPx() }
+    val marginPx = with(density) { MENU_SCREEN_MARGIN.dp.roundToPx() }
+    val gapPx = with(density) { 8.dp.roundToPx() }
+    val openUp = upward || (window.height - anchor.bottom < menuHeight + gapPx && anchor.top > menuHeight + gapPx)
+    val alignRight = anchor.left > window.width / 2
+    val origin = TransformOrigin(if (alignRight) 1f else 0f, if (openUp) 1f else 0f)
+
+    AnimatedVisibility(
+        visible = visible,
+        enter = fadeIn(tween(120)),
+        exit = fadeOut(tween(120)),
+        modifier = Modifier.fillMaxSize(),
+    ) {
+        Box(Modifier.fillMaxSize().clickable(interactionSource = null, indication = null, onClick = onDismiss))
+    }
+    AnimatedVisibility(
+        visible = visible,
+        enter = scaleIn(ExpressiveMotion.fastSpatialSpring(), initialScale = 0.88f, transformOrigin = origin) +
+            fadeIn(tween(130)),
+        exit = scaleOut(tween(130), targetScale = 0.92f, transformOrigin = origin) +
+            fadeOut(tween(110)),
+        modifier = Modifier.align(Alignment.TopStart).offset {
+            val rawX = if (alignRight) anchor.right - widthPx else anchor.left
+            val maxX = (window.width - marginPx - widthPx).coerceAtLeast(marginPx)
+            val x = rawX.coerceIn(marginPx, maxX)
+            val rawY = if (openUp) anchor.top - gapPx - menuHeight else anchor.bottom + gapPx
+            val maxY = (window.height - marginPx - menuHeight).coerceAtLeast(marginPx)
+            val y = rawY.coerceIn(marginPx, maxY)
+            IntOffset(x, y)
+        },
+    ) {
+        val shape = RoundedCornerShape(24.dp)
+        val highlight = palette.secondaryContainer.copy(alpha = 0.72f)
+        Box(
+            Modifier
+                .width(width)
+                .onSizeChanged { menuHeight = it.height }
+                .shadow(
+                    elevation = 14.dp,
+                    shape = shape,
+                    clip = false,
+                    ambientColor = Color.Black.copy(alpha = if (palette.dark) 0.34f else 0.12f),
+                    spotColor = Color.Black.copy(alpha = if (palette.dark) 0.40f else 0.16f),
+                )
+                .clip(shape)
+                .background(palette.surfaceContainerHigh, shape)
+                .border(
+                    0.8.dp,
+                    palette.outlineVariant.copy(alpha = if (palette.dark) 0.42f else 0.52f),
+                    shape,
+                ),
+        ) {
+            androidx.compose.runtime.CompositionLocalProvider(
+                dev.lelonio.square.ui.theme.LocalInkOverride provides palette.onSurface,
+                LocalMenuOpen provides visible,
+                LocalChoiceRowMorph provides { null },
+                LocalMenuTouch provides touch,
+            ) {
+                Column(
+                    Modifier
+                        .then(with(touch) { Modifier.menuPane(highlight) })
+                        .padding(vertical = 8.dp),
+                    content = content,
+                )
+            }
         }
     }
 }
@@ -964,12 +1134,24 @@ private val MORPH_MARGIN = 40.dp
  * refract should at least be one design.
  */
 @Composable
-fun Modifier.menuSkin(shape: androidx.compose.ui.graphics.Shape): Modifier =
-    this
+fun Modifier.menuSkin(shape: androidx.compose.ui.graphics.Shape): Modifier {
+    if (isExpressiveUi()) {
+        val palette = Expressive
+        return this
+            .clip(shape)
+            .background(palette.surfaceContainerHigh, shape)
+            .border(
+                0.8.dp,
+                palette.outlineVariant.copy(alpha = if (palette.dark) 0.42f else 0.52f),
+                shape,
+            )
+    }
+    return this
         .clip(shape)
         .background(MenuSurface)
         .background(menuFilm())
         .border(1.dp, MenuEdge, shape)
+}
 
 /**
  * The film of the in-page menu: the app's surface colour, thick enough that
@@ -1012,13 +1194,18 @@ private const val MENU_FLOOR_OPACITY = 0.92f
 @Composable
 fun GlassMenuRule() {
     val morph = LocalChoiceRowMorph.current
+    val ruleColor = if (isExpressiveUi()) {
+        Expressive.outlineVariant.copy(alpha = 0.55f)
+    } else {
+        GlassInk.copy(alpha = 0.10f)
+    }
     Box(
         Modifier
             .choiceRowMorph(morph)
             .fillMaxWidth()
             .padding(horizontal = 14.dp, vertical = 5.dp)
             .height(1.dp)
-            .background(GlassInk.copy(alpha = 0.10f)),
+            .background(ruleColor),
     )
 }
 
@@ -1029,6 +1216,39 @@ fun GlassChoiceItem(
     onClick: () -> Unit,
 ) {
     val morph = LocalChoiceRowMorph.current
+    if (isExpressiveUi()) {
+        val palette = Expressive
+        val itemShape = RoundedCornerShape(14.dp)
+        Row(
+            Modifier
+                .choiceRowMorph(morph)
+                .fillMaxWidth()
+                .padding(horizontal = 8.dp, vertical = 2.dp)
+                .clip(itemShape)
+                .background(if (selected) palette.secondaryContainer else Color.Transparent, itemShape)
+                .menuRow(enabled = true, choose = onClick)
+                .clickable(interactionSource = null, indication = null, onClick = onClick)
+                .padding(horizontal = 12.dp, vertical = 10.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Text(
+                label,
+                style = MaterialTheme.typography.bodyMedium,
+                color = if (selected) palette.onSecondaryContainer else palette.onSurface,
+                maxLines = 1,
+                modifier = Modifier.weight(1f),
+            )
+            if (selected) {
+                Icon(
+                    CheckIcon,
+                    contentDescription = null,
+                    tint = palette.primary,
+                    modifier = Modifier.size(16.dp),
+                )
+            }
+        }
+        return
+    }
     Row(
         Modifier
             .choiceRowMorph(morph)

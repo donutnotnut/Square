@@ -3148,18 +3148,14 @@ fun SquareApp(
                     // Off a detail page the bar is tinted by what is playing,
                     // which is what those pages are tinted by too.
                     val surfaceTint = pageTint ?: songAccent
-                    val barInk = inkTintedBy(surfaceTint)
-
-                    // The colour the current tab is drawn in: the page's, never
-                    // the song's.
-                    //
-                    // It was the accent, so the one mark that says where you
-                    // are changed colour with every song, and on a green list
-                    // with a grey record playing it came out grey. On a page
-                    // with a colour of its own it is that colour, at the
-                    // strength the other tabs only lean towards; on the neutral
-                    // pages it is plain ink, chosen by the film it sits on.
-                    val tabAccent = pageTint?.let { litTabInk(it) } ?: neutralTabInk()
+                    val expressiveUi = dev.lelonio.square.ui.theme.isExpressiveUi()
+                    val expPalette = if (expressiveUi) dev.lelonio.square.ui.theme.Expressive else null
+                    val barInk = if (expressiveUi && expPalette != null) expPalette.onSurfaceVariant else inkTintedBy(surfaceTint)
+                    val tabAccent = if (expressiveUi && expPalette != null) {
+                        expPalette.onSecondaryContainer
+                    } else {
+                        pageTint?.let { litTabInk(it) } ?: neutralTabInk()
+                    }
 
                     // What the lit slot is filled with. The listener's own glass
                     // settings still own it — the puck was a surface of this
@@ -3181,7 +3177,9 @@ fun SquareApp(
                     // dark; over a white film the same wash is a solid blob
                     // with the page's colour in it, and what should be a mark
                     // reads as a button someone pressed and left down.
-                    val puckWash = if (dev.lelonio.square.ui.theme.lightPage()) {
+                    val puckWash = if (expressiveUi && expPalette != null) {
+                        expPalette.secondaryContainer
+                    } else if (dev.lelonio.square.ui.theme.lightPage()) {
                         Color.Black.copy(
                             alpha = (glassConfig.puckOpacity.coerceIn(0f, 1f) * 0.13f)
                                 .coerceAtMost(0.11f),
@@ -3266,18 +3264,10 @@ fun SquareApp(
                         // of.
                         tabBarContentModifier = barGlass,
                         colors = FloatingTabBarDefaults.colors(
-                            // A film over the glass, not nothing.
-                            //
-                            // The bar was left transparent so the glass alone
-                            // made it, and over a dark page that is very nearly
-                            // black — which leaves a dark puck with nothing to be
-                            // darker than. The reference's bar is a lighter
-                            // surface for exactly this reason: it is what its lit
-                            // slot is cut out of.
-                            backgroundColor = GlassFilm,
-                            accessoryBackgroundColor = GlassFilm,
+                            backgroundColor = if (expressiveUi && expPalette != null) Color.Transparent else GlassFilm,
+                            accessoryBackgroundColor = if (expressiveUi && expPalette != null) Color.Transparent else GlassFilm,
                             selectedTabBackgroundColor = puckWash,
-                            selectedStandaloneTabBackgroundColor = puckWash,
+                            selectedStandaloneTabBackgroundColor = if (expressiveUi && expPalette != null) expPalette.primaryContainer else puckWash,
                         ),
                         sizes = FloatingTabBarDefaults.sizes(
                             // Measured off the reference running on this phone;

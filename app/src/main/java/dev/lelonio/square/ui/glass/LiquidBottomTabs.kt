@@ -16,6 +16,8 @@ import androidx.compose.animation.core.EaseOut
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Row
@@ -123,6 +125,19 @@ fun LiquidBottomTabs(
     drawContainer: Boolean = true,
     content: @Composable RowScope.() -> Unit
 ) {
+    if (dev.lelonio.square.ui.theme.isExpressiveUi()) {
+        ExpressiveBottomTabsBar(
+            selectedTabIndex = selectedTabIndex,
+            onTabSelected = onTabSelected,
+            tabsCount = tabsCount,
+            height = height,
+            indicatorVisible = indicatorVisible,
+            drawContainer = drawContainer,
+            modifier = modifier,
+            content = content,
+        )
+        return
+    }
     val isLightTheme = !isSystemInDarkTheme()
 
     val tabsBackdrop = rememberLayerBackdrop()
@@ -536,6 +551,80 @@ fun LiquidBottomTabs(
                     highlight = null,
                     shadow = null,
                 )
+        )
+    }
+}
+
+/**
+ * Material 3 Expressive Floating Toolbar / Pill Navigation Bar:
+ * elevated surfaceContainerHigh capsule with a springy sliding secondaryContainer
+ * active pill and zero GPU glass refraction overhead.
+ */
+@Composable
+private fun ExpressiveBottomTabsBar(
+    selectedTabIndex: () -> Int,
+    onTabSelected: (index: Int) -> Unit,
+    tabsCount: Int,
+    height: Dp,
+    indicatorVisible: Boolean,
+    drawContainer: Boolean,
+    modifier: Modifier = Modifier,
+    content: @Composable RowScope.() -> Unit,
+) {
+    val palette = dev.lelonio.square.ui.theme.Expressive
+    val pillShape = androidx.compose.foundation.shape.CircleShape
+    val isLtr = LocalLayoutDirection.current == LayoutDirection.Ltr
+    val current = selectedTabIndex().coerceIn(0, (tabsCount - 1).coerceAtLeast(0))
+    val animIndex by androidx.compose.animation.core.animateFloatAsState(
+        targetValue = current.toFloat(),
+        animationSpec = dev.lelonio.square.ui.theme.ExpressiveMotion.spatialSpring(),
+        label = "expTabPill",
+    )
+    val pillAlpha by androidx.compose.animation.core.animateFloatAsState(
+        targetValue = if (indicatorVisible) 1f else 0f,
+        animationSpec = androidx.compose.animation.core.tween(180),
+        label = "expTabPillAlpha",
+    )
+    val containerMod = if (drawContainer) {
+        Modifier
+            .graphicsLayer {
+                shadowElevation = 10.dp.toPx()
+                shape = pillShape
+                clip = false
+            }
+            .clip(pillShape)
+            .background(palette.surfaceContainerHigh.copy(alpha = if (palette.dark) 0.94f else 0.97f), pillShape)
+            .border(0.8.dp, palette.outlineVariant.copy(alpha = if (palette.dark) 0.38f else 0.48f), pillShape)
+    } else {
+        Modifier
+    }
+
+    Box(
+        modifier = modifier
+            .then(containerMod)
+            .height(height)
+            .fillMaxWidth()
+            .padding(horizontal = 4.dp, vertical = 4.dp),
+        contentAlignment = Alignment.CenterStart,
+    ) {
+        if (tabsCount > 0 && pillAlpha > 0.01f) {
+            Box(
+                Modifier
+                    .fillMaxWidth(1f / tabsCount)
+                    .height(height - 8.dp)
+                    .graphicsLayer {
+                        val slotW = size.width
+                        translationX = if (isLtr) animIndex * slotW else -animIndex * slotW
+                        alpha = pillAlpha
+                    }
+                    .clip(pillShape)
+                    .background(palette.secondaryContainer, pillShape),
+            )
+        }
+        Row(
+            modifier = Modifier.fillMaxWidth().height(height - 8.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            content = content,
         )
     }
 }

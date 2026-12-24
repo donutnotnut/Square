@@ -15,19 +15,26 @@
 
 package dev.lelonio.square.ui.glass
 
+import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.LocalIndication
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.RowScope
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.graphics.BlendMode
@@ -123,6 +130,73 @@ fun LiquidButton(
     clear: Boolean = false,
     content: @Composable RowScope.() -> Unit
 ) {
+    if (dev.lelonio.square.ui.theme.isExpressiveUi()) {
+        val palette = dev.lelonio.square.ui.theme.Expressive
+        val interaction = remember { MutableInteractionSource() }
+        val pressed by interaction.collectIsPressedAsState()
+        val pressScale by animateFloatAsState(
+            targetValue = if (pressed && isInteractive && enabled) 0.94f else 1f,
+            animationSpec = dev.lelonio.square.ui.theme.ExpressiveMotion.fastSpatialSpring(),
+            label = "expBtnScale",
+        )
+        val container = when {
+            tint.isSpecified -> tint
+            surfaceColor.isSpecified -> palette.secondaryContainer
+            wash.isSpecified -> palette.primaryContainer
+            else -> palette.surfaceContainerHigh.copy(alpha = if (palette.dark) 0.90f else 0.96f)
+        }
+        val contentColor = when {
+            tint.isSpecified -> palette.onPrimary
+            surfaceColor.isSpecified -> palette.onSecondaryContainer
+            wash.isSpecified -> palette.onPrimaryContainer
+            else -> palette.onSurface
+        }
+        androidx.compose.runtime.CompositionLocalProvider(
+            androidx.compose.material3.LocalContentColor provides contentColor,
+        ) {
+            Row(
+                modifier
+                    .graphicsLayer {
+                        scaleX = pressScale
+                        scaleY = pressScale
+                        alpha = if (enabled) 1f else 0.45f
+                    }
+                    .clip(shape)
+                    .background(container, shape)
+                    .border(
+                        0.8.dp,
+                        palette.outlineVariant.copy(alpha = if (palette.dark) 0.36f else 0.45f),
+                        shape,
+                    )
+                    .then(
+                        if (onLongClick != null) {
+                            Modifier.combinedClickable(
+                                interactionSource = interaction,
+                                indication = LocalIndication.current,
+                                enabled = enabled && isInteractive,
+                                role = Role.Button,
+                                onClick = onClick,
+                                onLongClick = onLongClick,
+                            )
+                        } else {
+                            Modifier.clickable(
+                                interactionSource = interaction,
+                                indication = LocalIndication.current,
+                                enabled = enabled && isInteractive,
+                                role = Role.Button,
+                                onClick = onClick,
+                            )
+                        },
+                    )
+                    .height(contentHeight)
+                    .padding(horizontal = contentPadding),
+                horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally),
+                verticalAlignment = Alignment.CenterVertically,
+                content = content,
+            )
+        }
+        return
+    }
     val press = rememberGlassPressState()
     press.enabled = enabled && isInteractive
     press.stretch = stretch

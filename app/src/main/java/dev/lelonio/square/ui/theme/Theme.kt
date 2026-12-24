@@ -71,17 +71,34 @@ fun SquareTheme(
     darkTheme: Boolean = isSystemInDarkTheme(),
     content: @Composable () -> Unit,
 ) {
+    val context = androidx.compose.ui.platform.LocalContext.current
+    val expressive = LocalExpressiveUi.current
+    val expressivePalette = remember(seed, darkTheme, context, expressive) {
+        if (expressive) expressivePaletteFor(seed, darkTheme, context)
+        else expressivePaletteFromSeed(seed ?: DefaultAccent, darkTheme)
+    }
+    val expressiveState = androidx.compose.runtime.rememberUpdatedState(expressivePalette)
+
     val base = seed ?: DefaultAccent
-    val accent = if (darkTheme) base.liftFor(DarkBase) else base.deepenFor(LightBase)
+    val accent = if (expressive) {
+        expressivePalette.primary
+    } else if (darkTheme) {
+        base.liftFor(DarkBase)
+    } else {
+        base.deepenFor(LightBase)
+    }
 
     // Beside the scheme and not in it: everything reads the scheme, and an
     // accent in it had the whole app composed again at every change of song.
     // Its own value, read by the few things that show it; see [Accent].
     val accentState = androidx.compose.runtime.rememberUpdatedState(accent)
 
-    // Keyed on the side alone: rebuilding a ColorScheme allocates dozens of
-    // colours and invalidates every composable that reads MaterialTheme.
-    val scheme = remember(darkTheme) {
+    // Keyed on the side alone for glass; in Material 3 Expressive mode the
+    // tonal ColorScheme follows the hybrid cover/wallpaper palette directly.
+    val scheme = remember(darkTheme, expressive, if (expressive) expressivePalette else null) {
+        if (expressive) {
+            return@remember expressivePalette.toColorScheme()
+        }
         // The ink and the film are the two things that change side, and both are
         // read back out of the scheme everywhere else in the app: `Ink` is the
         // scheme's own onSurface, and the glass takes a white film whenever the
@@ -145,16 +162,25 @@ fun SquareTheme(
         }
     }
 
-    CompositionLocalProvider(LocalLightTheme provides !darkTheme, LocalAccent provides accentState) {
+    CompositionLocalProvider(
+        LocalLightTheme provides !darkTheme,
+        LocalAccent provides accentState,
+        LocalExpressivePalette provides expressiveState,
+    ) {
         // The listener's choice of face; see PreferencesStore.systemFont.
-        val context = androidx.compose.ui.platform.LocalContext.current
         val systemFont by remember(context) {
             (context.applicationContext as? dev.lelonio.square.SquareApplication)?.preferences?.systemFont
                 ?: kotlinx.coroutines.flow.MutableStateFlow(false)
         }.collectAsState()
+        val typography = when {
+            expressive && systemFont -> ExpressiveSystemTypography
+            expressive -> ExpressiveSpotTypography
+            systemFont -> SystemTypography
+            else -> SpotTypography
+        }
         MaterialTheme(
             colorScheme = scheme,
-            typography = if (systemFont) SystemTypography else SpotTypography,
+            typography = typography,
             content = content,
         )
     }
@@ -311,6 +337,7 @@ private fun spotTypography(family: FontFamily, tracking: Float) = Typography(
 )
 
 private val SpotTypography = spotTypography(Inter, tracking = 1f)
+private val ExpressiveSpotTypography = expressiveTypography(Inter, tracking = 1f)
 
 /**
  * The same scale in the phone's own face. Tracked half as tight: the negative
@@ -318,6 +345,7 @@ private val SpotTypography = spotTypography(Inter, tracking = 1f)
  * the letters of a large title together.
  */
 private val SystemTypography = spotTypography(FontFamily.Default, tracking = 0.5f)
+private val ExpressiveSystemTypography = expressiveTypography(FontFamily.Default, tracking = 0.5f)
 
 /**
  * The listener's light or dark, over the phone's; see PreferencesStore.themeMode.
@@ -354,9 +382,14 @@ fun ChosenTheme(content: @Composable () -> Unit) {
         (context.applicationContext as? dev.lelonio.square.SquareApplication)?.preferences?.pureBlack
             ?: kotlinx.coroutines.flow.MutableStateFlow(false)
     }.collectAsState()
+    val materialExpressive by remember(context) {
+        (context.applicationContext as? dev.lelonio.square.SquareApplication)?.preferences?.materialExpressive
+            ?: kotlinx.coroutines.flow.MutableStateFlow(false)
+    }.collectAsState()
     CompositionLocalProvider(
         androidx.compose.ui.platform.LocalConfiguration provides configuration,
         LocalPureBlack provides pureBlack,
+        LocalExpressiveUi provides materialExpressive,
         content = content,
     )
 }

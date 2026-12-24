@@ -1,12 +1,23 @@
 package dev.lelonio.square.ui.components
 
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.animateDpAsState
+import androidx.compose.animation.core.tween
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
-import androidx.compose.foundation.layout.size
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import dev.lelonio.square.ui.glass.AnchorStretchSettings
@@ -38,6 +49,59 @@ fun FilterChip(
     /** Upstream's `labelColor` and `iconColor`: the page's ink unless given. */
     ink: Color = Color.Unspecified,
 ) {
+    if (dev.lelonio.square.ui.theme.isExpressiveUi()) {
+        val palette = dev.lelonio.square.ui.theme.Expressive
+        val corner by animateDpAsState(
+            targetValue = if (selected) 18.dp else 10.dp,
+            animationSpec = dev.lelonio.square.ui.theme.ExpressiveMotion.spatialSpring(),
+            label = "expChipCorner",
+        )
+        val container by animateColorAsState(
+            targetValue = if (selected) palette.secondaryContainer else palette.surfaceContainerHigh.copy(alpha = if (palette.dark) 0.88f else 0.94f),
+            animationSpec = tween(220),
+            label = "expChipBg",
+        )
+        val labelColor by animateColorAsState(
+            targetValue = if (selected) palette.onSecondaryContainer else palette.onSurfaceVariant,
+            animationSpec = tween(220),
+            label = "expChipInk",
+        )
+        val shape = RoundedCornerShape(corner)
+        androidx.compose.foundation.layout.Row(
+            verticalAlignment = androidx.compose.ui.Alignment.CenterVertically,
+            horizontalArrangement = androidx.compose.foundation.layout.Arrangement.spacedBy(6.dp),
+            modifier = Modifier
+                .arrives("chip")
+                .then(modifier)
+                .height(36.dp)
+                .clip(shape)
+                .background(container, shape)
+                .then(
+                    if (!selected) Modifier.border(0.8.dp, palette.outlineVariant.copy(alpha = 0.55f), shape)
+                    else Modifier
+                )
+                .clickable(onClick = onClick)
+                .padding(horizontal = 14.dp),
+        ) {
+            if (icon != null) {
+                androidx.compose.material3.Icon(
+                    icon,
+                    contentDescription = null,
+                    tint = labelColor,
+                    modifier = Modifier.size(16.dp),
+                )
+            }
+            Text(
+                label,
+                fontSize = 14.sp,
+                fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
+                color = labelColor,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+        }
+        return
+    }
     val light = lightPage()
     val base = if (light) Color.Black else Color.White
     val contentColor = if (ink != Color.Unspecified) ink else base.copy(alpha = 0.9f)

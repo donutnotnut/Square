@@ -138,7 +138,8 @@ fun GlassSheet(
                     tween(100, easing = CubicBezierEasing(0f, 0f, 0.58f, 1f)),
                     label = "sheetPress",
                 )
-                val shape = ContinuousRoundedRectangle(32.dp)
+                val expressive = dev.lelonio.square.ui.theme.isExpressiveUi()
+                val shape = if (expressive) RoundedCornerShape(28.dp) else ContinuousRoundedRectangle(32.dp)
                 Column(
                     modifier
                         .padding(bottom = bottomInset)

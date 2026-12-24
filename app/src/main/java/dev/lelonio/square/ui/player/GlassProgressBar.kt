@@ -93,6 +93,7 @@ fun GlassProgressBar(
      * close to one lands on it.
      */
     marks: List<Long> = emptyList(),
+    playing: Boolean = true,
 ) {
     val fractions = remember(marks, durationMs) {
         if (durationMs <= 0) emptyList()
@@ -132,6 +133,40 @@ fun GlassProgressBar(
 
     if (dev.lelonio.square.ui.perf.FrameRate.diag == "noslider") {
         androidx.compose.foundation.layout.Spacer(modifier.fillMaxWidth().height(BAR_ROOM))
+        return
+    }
+    if (dev.lelonio.square.ui.theme.isExpressiveUi()) {
+        var settling by remember { mutableStateOf<Float?>(null) }
+        LaunchedEffect(settling) {
+            val target = settling ?: return@LaunchedEffect
+            withTimeoutOrNull(SETTLE_MS) {
+                snapshotFlow { progressOf(positionMs.value, durationMs) }
+                    .first { abs(it - target) < SETTLE_CLOSE }
+            }
+            if (settling == target) {
+                scrubbing = null
+                settling = null
+            }
+        }
+        dev.lelonio.square.ui.glass.ExpressiveWavySeekBar(
+            progress = { scrubbing ?: progressOf(positionMs.value, durationMs) },
+            playing = playing,
+            onScrubStart = { settling = null },
+            onScrubChange = {
+                settling = null
+                scrubbing = snap(it)
+            },
+            onScrubEnd = {
+                val target = scrubbing
+                heldOn = null
+                if (target != null && durationMs > 0) {
+                    onSeek((target * durationMs).toLong())
+                    settling = target
+                }
+            },
+            marks = fractions,
+            modifier = modifier.onSizeChanged { barWidth = it.width },
+        )
         return
     }
     if (backdrop != null) {

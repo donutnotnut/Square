@@ -198,7 +198,8 @@ fun GlassBlendGroup(
     content: @Composable BoxScope.() -> Unit,
 ) {
     val config = LocalGlassEffectConfig.current
-    val active = LiquidGlassRenderer.enabled &&
+    val active = !dev.lelonio.square.ui.theme.isExpressiveUi() &&
+        LiquidGlassRenderer.enabled &&
         config.style == GlassStyle.LIQUID &&
         isRenderEffectSupported() &&
         isGlassAllowed()

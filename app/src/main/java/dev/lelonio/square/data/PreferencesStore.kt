@@ -302,6 +302,16 @@ class PreferencesStore(context: Context) {
         prefs.edit().putBoolean(KEY_PURE_BLACK, value).apply()
     }
 
+    private val _materialExpressive = MutableStateFlow(prefs.getBoolean(KEY_MATERIAL_EXPRESSIVE, false))
+
+    /** Material 3 Expressive UI mode (ambient tonal colors, morphing shapes, wavy seekbar). */
+    val materialExpressive: StateFlow<Boolean> = _materialExpressive.asStateFlow()
+
+    fun setMaterialExpressive(value: Boolean) {
+        _materialExpressive.value = value
+        prefs.edit().putBoolean(KEY_MATERIAL_EXPRESSIVE, value).apply()
+    }
+
     private val _serifArtistNames = MutableStateFlow(prefs.getBoolean(KEY_SERIF_ARTIST_NAMES, true))
 
     /**
@@ -608,6 +618,7 @@ class PreferencesStore(context: Context) {
         const val KEY_LYRICS_JUMP_STRENGTH = "lyrics_jump_strength"
         const val KEY_LYRICS_SIZE = "lyrics_size_v2"
         const val KEY_PURE_BLACK = "pure_black"
+        const val KEY_MATERIAL_EXPRESSIVE = "material_expressive"
         const val KEY_SERIF_ARTIST_NAMES = "serif_artist_names"
         const val KEY_LYRICS_FOLDER = "lyrics_folder"
         const val KEY_LYRICS_OFFSET_PREFIX = "lyrics_offset:"

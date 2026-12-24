@@ -34,6 +34,7 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -74,8 +75,12 @@ import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.layout.boundsInRoot
 import androidx.compose.ui.layout.boundsInWindow
 import androidx.compose.ui.layout.positionInWindow
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.unit.IntRect
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.draw.blur
@@ -127,7 +132,19 @@ import dev.lelonio.square.ui.components.Artwork
 import dev.lelonio.square.ui.glass.GlassBlendGroup
 import dev.lelonio.square.ui.glass.LiquidButton
 import dev.lelonio.square.ui.library.formatDuration
+import dev.lelonio.square.ui.theme.Expressive
+import dev.lelonio.square.ui.theme.ExpressiveMotion
+import dev.lelonio.square.ui.theme.ScallopedCookieShape
+import dev.lelonio.square.ui.theme.isExpressiveUi
 import dev.lelonio.square.ui.theme.softShadow
+import com.adamglin.phosphoricons.fill.Info
+import com.adamglin.phosphoricons.fill.Queue
+import com.adamglin.phosphoricons.fill.SlidersHorizontal
+import com.adamglin.phosphoricons.fill.VinylRecord
+import com.adamglin.phosphoricons.regular.Info
+import com.adamglin.phosphoricons.regular.Queue
+import com.adamglin.phosphoricons.regular.SlidersHorizontal
+import com.adamglin.phosphoricons.regular.VinylRecord
 import com.adamglin.phosphoricons.regular.Export
 import com.adamglin.phosphoricons.regular.MonitorPlay
 import com.adamglin.phosphoricons.fill.UserSound
@@ -1371,29 +1388,38 @@ fun PlayerScreen(
                     // other left the controls stretched across the screen and the tabs
                     // pushed off the bottom of it.
                     val tabsBlock: @Composable () -> Unit = {
-                        PlayerPanelSection(
-                            panel = panel,
-                            onSelect = { panel = it },
-                            queue = queue,
-                            lyrics = lyrics,
-                            lyricsLoading = lyricsLoading,
-                            positionMs = positionMs,
-                            onPlayQueueItem = onPlayQueueItem,
-                            onSeek = onSeek,
-                            speed = state.speed,
-                            pitch = state.pitch,
-                            reverb = reverb,
-                            onSpeed = onSpeed,
-                            onPitch = onPitch,
-                            onReverb = onReverb,
-                            presets = presets,
-                            onApplyPreset = onApplyPreset,
-                            onSavePreset = onSavePreset,
-                            onDeletePreset = onDeletePreset,
-                            backdrop = lowerBackdrop,
-                            modifier = Modifier.retreat { chrome },
-                            showCover = !sideways,
-                        )
+                        if (isExpressiveUi()) {
+                            ExpressivePanelTabs(
+                                panel = panel,
+                                onSelect = { panel = it },
+                                showCover = !sideways,
+                                modifier = Modifier.retreat { chrome },
+                            )
+                        } else {
+                            PlayerPanelSection(
+                                panel = panel,
+                                onSelect = { panel = it },
+                                queue = queue,
+                                lyrics = lyrics,
+                                lyricsLoading = lyricsLoading,
+                                positionMs = positionMs,
+                                onPlayQueueItem = onPlayQueueItem,
+                                onSeek = onSeek,
+                                speed = state.speed,
+                                pitch = state.pitch,
+                                reverb = reverb,
+                                onSpeed = onSpeed,
+                                onPitch = onPitch,
+                                onReverb = onReverb,
+                                presets = presets,
+                                onApplyPreset = onApplyPreset,
+                                onSavePreset = onSavePreset,
+                                onDeletePreset = onDeletePreset,
+                                backdrop = lowerBackdrop,
+                                modifier = Modifier.retreat { chrome },
+                                showCover = !sideways,
+                            )
+                        }
                     }
                     val stageBlock: @Composable ColumnScope.() -> Unit = {
                         // With a Canvas the clip *is* the picture and a cover on
@@ -1892,23 +1918,34 @@ fun PlayerScreen(
                             enter = fadeIn(tween(260)) + scaleIn(tween(260), initialScale = 0.9f),
                             exit = fadeOut(tween(180)) + scaleOut(tween(180), targetScale = 0.92f),
                         ) {
-                            // The library's sort button: the menu grows out of
-                            // it in the same liquid glass.
-                            dev.lelonio.square.ui.components.GlassPullDownButton(
-                                icon = if (fromDownload) PhosphorIcons.Bold.ArrowCircleDown else PhosphorIcons.Bold.Waveform,
-                                label = streamLabel.orEmpty(),
-                                semanticLabel = stringResource(R.string.stream_quality) + ": " + streamLabel.orEmpty() +
-                                    if (fromDownload) ", " + stringResource(R.string.stream_downloaded) else "",
-                                onOpen = { qualityOpen = true },
-                                onAnchor = { qualityAnchor = it },
-                                backdrop = upperBackdrop,
-                                trigger = qualityTrigger,
-                                buttonSize = 40.dp,
-                                // The video button's type and icon beside it.
-                                labelStyle = MaterialTheme.typography.labelLarge,
-                                iconSize = 18.dp,
-                                ink = LocalContentColor.current,
-                            )
+                            val qualitySemantics = stringResource(R.string.stream_quality) + ": " + streamLabel.orEmpty() +
+                                if (fromDownload) ", " + stringResource(R.string.stream_downloaded) else ""
+                            if (isExpressiveUi()) {
+                                ExpressiveQualityBadge(
+                                    icon = if (fromDownload) PhosphorIcons.Bold.ArrowCircleDown else PhosphorIcons.Bold.Waveform,
+                                    label = streamLabel.orEmpty(),
+                                    semanticLabel = qualitySemantics,
+                                    onOpen = { qualityOpen = true },
+                                    onAnchor = { qualityAnchor = it },
+                                )
+                            } else {
+                                // The library's sort button: the menu grows out of
+                                // it in the same liquid glass.
+                                dev.lelonio.square.ui.components.GlassPullDownButton(
+                                    icon = if (fromDownload) PhosphorIcons.Bold.ArrowCircleDown else PhosphorIcons.Bold.Waveform,
+                                    label = streamLabel.orEmpty(),
+                                    semanticLabel = qualitySemantics,
+                                    onOpen = { qualityOpen = true },
+                                    onAnchor = { qualityAnchor = it },
+                                    backdrop = upperBackdrop,
+                                    trigger = qualityTrigger,
+                                    buttonSize = 40.dp,
+                                    // The video button's type and icon beside it.
+                                    labelStyle = MaterialTheme.typography.labelLarge,
+                                    iconSize = 18.dp,
+                                    ink = LocalContentColor.current,
+                                )
+                            }
                         }
                         }
                         }
@@ -2105,6 +2142,7 @@ fun PlayerScreen(
                                 onSeek = onSeek,
                                 onScrub = { scrubMs = it },
                                 marks = chorus,
+                                playing = state.wantsPlay,
                                 accentColor = GlassInk,
                                 trackColor = GlassInk.copy(alpha = 0.28f),
                                 // The cover's own layer, which carries its
@@ -2666,7 +2704,7 @@ private fun TopBar(
         }
         if (connectAvailable) {
             val jam by dev.lelonio.square.data.Jam.session.collectAsStateWithLifecycle()
-            dev.lelonio.square.ui.glass.KeepGlass { GlassButton(backdrop, onClick = onOpenDevices) {
+            dev.lelonio.square.ui.glass.KeepGlass { GlassButton(backdrop, active = panel == PlayerPanel.DEVICES, onClick = onOpenDevices) {
                 // In a Jam, who is in it, in place of the icon: two pictures
                 // overlapping fit the disc, centred, as Spotify's own pill has
                 // them.
@@ -2685,6 +2723,7 @@ private fun TopBar(
                     // is closed.
                     tint = when {
                         onAnotherDevice -> ConnectedInk
+                        isExpressiveUi() && panel == PlayerPanel.DEVICES -> Expressive.onSecondaryContainer
                         else -> panelTint(panel == PlayerPanel.DEVICES)
                     },
                 )
@@ -2948,6 +2987,18 @@ internal fun Controls(
      */
     toggles: () -> Float = { 1f },
 ) {
+    if (dev.lelonio.square.ui.theme.isExpressiveUi()) {
+        ExpressiveControls(
+            state = state,
+            onTogglePlay = onTogglePlay,
+            onNext = onNext,
+            onPrevious = onPrevious,
+            onToggleShuffle = onToggleShuffle,
+            onCycleRepeat = onCycleRepeat,
+            toggles = toggles,
+        )
+        return
+    }
     // One blend group, as upstream draws a row of glass buttons: a pressed
     // disc swells towards its neighbour and melts into it as they meet.
     GlassBlendGroup(backdrop = backdrop, modifier = Modifier.fillMaxWidth()) {
@@ -3057,6 +3108,200 @@ internal fun Controls(
 }
 
 /**
+ * Material 3 Expressive Now Playing transport row:
+ * - Center Play/Pause morphing FAB (rounded squircle while playing <-> circle while paused)
+ * - Flanking tonal secondaryContainer squircle skip pills with bouncy press morph
+ * - Expressive tertiaryContainer pill halos for active shuffle/repeat
+ */
+@Composable
+private fun ExpressiveControls(
+    state: PlaybackState,
+    onTogglePlay: () -> Unit,
+    onNext: () -> Unit,
+    onPrevious: () -> Unit,
+    onToggleShuffle: () -> Unit,
+    onCycleRepeat: () -> Unit,
+    toggles: () -> Float = { 1f },
+) {
+    val palette = dev.lelonio.square.ui.theme.Expressive
+    val mixPlaying by dev.lelonio.square.playback.Mixes.playing.collectAsStateWithLifecycle()
+
+    val playInteraction = remember { androidx.compose.foundation.interaction.MutableInteractionSource() }
+    val playPressed by playInteraction.collectIsPressedAsState()
+    val playWidth by androidx.compose.animation.core.animateDpAsState(
+        targetValue = if (state.wantsPlay) 84.dp else 74.dp,
+        animationSpec = dev.lelonio.square.ui.theme.ExpressiveMotion.spatialSpring(),
+        label = "expPlayW",
+    )
+    val playCorner by androidx.compose.animation.core.animateDpAsState(
+        targetValue = when {
+            playPressed -> 18.dp
+            state.wantsPlay -> 24.dp
+            else -> 37.dp
+        },
+        animationSpec = dev.lelonio.square.ui.theme.ExpressiveMotion.spatialSpring(),
+        label = "expPlayCorner",
+    )
+    val playScale by androidx.compose.animation.core.animateFloatAsState(
+        targetValue = if (playPressed) 0.93f else 1f,
+        animationSpec = dev.lelonio.square.ui.theme.ExpressiveMotion.fastSpatialSpring(),
+        label = "expPlayScale",
+    )
+
+    Row(
+        Modifier.fillMaxWidth(),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.SpaceEvenly,
+    ) {
+        Box(
+            Modifier
+                .graphicsLayer { alpha = toggles() }
+                .size(44.dp)
+                .clip(if (state.shuffleEnabled) dev.lelonio.square.ui.theme.ScallopedCookieShape(8, 0.08f) else CircleShape)
+                .background(
+                    if (state.shuffleEnabled) palette.tertiaryContainer.copy(alpha = 0.92f)
+                    else Color.Transparent,
+                )
+                .clickable { if (toggles() > 0.5f) onToggleShuffle() },
+            contentAlignment = Alignment.Center,
+        ) {
+            Icon(
+                PhosphorIcons.Regular.Shuffle,
+                contentDescription = stringResource(if (state.smartShuffle) R.string.smart_shuffle else R.string.shuffle_play),
+                tint = if (state.shuffleEnabled) palette.onTertiaryContainer else palette.onSurface.copy(alpha = 0.72f),
+                modifier = Modifier.size(22.dp),
+            )
+        }
+
+        ExpressiveSkipPill(
+            icon = PhosphorIcons.Fill.SkipBack,
+            description = stringResource(R.string.previous),
+            enabled = state.hasPrevious || state.hasItem,
+            onClick = onPrevious,
+        )
+
+        val playShape = RoundedCornerShape(playCorner)
+        Box(
+            modifier = Modifier
+                .size(width = playWidth, height = 74.dp)
+                .graphicsLayer {
+                    scaleX = playScale
+                    scaleY = playScale
+                }
+                .clip(playShape)
+                .background(palette.primary, playShape)
+                .clickable(
+                    interactionSource = playInteraction,
+                    indication = androidx.compose.foundation.LocalIndication.current,
+                    onClick = onTogglePlay,
+                ),
+            contentAlignment = Alignment.Center,
+        ) {
+            if (mixPlaying) MixAurora(Modifier.size(width = playWidth, height = 74.dp))
+            if (state.isBuffering) {
+                CircularProgressIndicator(
+                    color = palette.onPrimary.copy(alpha = 0.55f),
+                    strokeWidth = 2.5.dp,
+                    modifier = Modifier.size(50.dp),
+                )
+            }
+            Crossfade(
+                state.wantsPlay,
+                animationSpec = tween(180),
+                label = "expPlayPause",
+            ) { playing ->
+                Icon(
+                    imageVector = if (playing) PhosphorIcons.Fill.Pause else PhosphorIcons.Fill.Play,
+                    contentDescription = stringResource(if (playing) R.string.pause else R.string.play),
+                    tint = palette.onPrimary,
+                    modifier = Modifier.size(34.dp),
+                )
+            }
+        }
+
+        ExpressiveSkipPill(
+            icon = PhosphorIcons.Fill.SkipForward,
+            description = stringResource(R.string.next),
+            enabled = state.hasNext,
+            onClick = onNext,
+        )
+
+        val repeatActive = state.repeatMode != Player.REPEAT_MODE_OFF
+        Box(
+            Modifier
+                .graphicsLayer { alpha = toggles() }
+                .size(44.dp)
+                .clip(if (repeatActive) dev.lelonio.square.ui.theme.ScallopedCookieShape(8, 0.08f) else CircleShape)
+                .background(
+                    if (repeatActive) palette.tertiaryContainer.copy(alpha = 0.92f)
+                    else Color.Transparent,
+                )
+                .clickable { if (toggles() > 0.5f) onCycleRepeat() },
+            contentAlignment = Alignment.Center,
+        ) {
+            Icon(
+                if (state.repeatMode == Player.REPEAT_MODE_ONE) {
+                    PhosphorIcons.Regular.RepeatOnce
+                } else {
+                    PhosphorIcons.Regular.Repeat
+                },
+                contentDescription = stringResource(R.string.repeat),
+                tint = if (repeatActive) palette.onTertiaryContainer else palette.onSurface.copy(alpha = 0.72f),
+                modifier = Modifier.size(22.dp),
+            )
+        }
+    }
+}
+
+@Composable
+private fun ExpressiveSkipPill(
+    icon: androidx.compose.ui.graphics.vector.ImageVector,
+    description: String,
+    enabled: Boolean,
+    onClick: () -> Unit,
+) {
+    val palette = dev.lelonio.square.ui.theme.Expressive
+    val interaction = remember { androidx.compose.foundation.interaction.MutableInteractionSource() }
+    val pressed by interaction.collectIsPressedAsState()
+    val corner by androidx.compose.animation.core.animateDpAsState(
+        targetValue = if (pressed && enabled) 14.dp else 22.dp,
+        animationSpec = dev.lelonio.square.ui.theme.ExpressiveMotion.fastSpatialSpring(),
+        label = "expSkipCorner",
+    )
+    val scale by androidx.compose.animation.core.animateFloatAsState(
+        targetValue = if (pressed && enabled) 0.92f else 1f,
+        animationSpec = dev.lelonio.square.ui.theme.ExpressiveMotion.fastSpatialSpring(),
+        label = "expSkipScale",
+    )
+    val shape = RoundedCornerShape(corner)
+    Box(
+        modifier = Modifier
+            .size(58.dp)
+            .graphicsLayer {
+                scaleX = scale
+                scaleY = scale
+                alpha = if (enabled) 1f else 0.4f
+            }
+            .clip(shape)
+            .background(palette.secondaryContainer.copy(alpha = if (palette.dark) 0.90f else 0.96f), shape)
+            .clickable(
+                interactionSource = interaction,
+                indication = androidx.compose.foundation.LocalIndication.current,
+                enabled = enabled,
+                onClick = onClick,
+            ),
+        contentAlignment = Alignment.Center,
+    ) {
+        Icon(
+            icon,
+            contentDescription = description,
+            tint = palette.onSecondaryContainer,
+            modifier = Modifier.size(26.dp),
+        )
+    }
+}
+
+/**
  * A disc of glass that answers a press.
  *
  * Built on the catalog's `LiquidButton` rather than on [GlassSurface]: the
@@ -3072,7 +3317,260 @@ internal fun Controls(
  * The control is the microphone at the other end of the panel.
  */
 @Composable
+private fun ExpressiveQualityBadge(
+    icon: androidx.compose.ui.graphics.vector.ImageVector,
+    label: String,
+    semanticLabel: String,
+    onOpen: () -> Unit,
+    onAnchor: (IntRect) -> Unit,
+) {
+    val palette = Expressive
+    val interaction = remember { MutableInteractionSource() }
+    val pressed by interaction.collectIsPressedAsState()
+    val scale by animateFloatAsState(
+        targetValue = if (pressed) 0.94f else 1f,
+        animationSpec = ExpressiveMotion.fastSpatialSpring(),
+        label = "expQualityScale",
+    )
+    val latestBounds = remember { arrayOf(IntRect.Zero) }
+    val container = palette.tertiaryContainer.copy(alpha = if (palette.dark) 0.92f else 0.96f)
+    val content = palette.onTertiaryContainer
+    Row(
+        modifier = Modifier
+            .height(40.dp)
+            .graphicsLayer {
+                scaleX = scale
+                scaleY = scale
+            }
+            .clip(CircleShape)
+            .background(container, CircleShape)
+            .border(0.8.dp, palette.outlineVariant.copy(alpha = if (palette.dark) 0.35f else 0.45f), CircleShape)
+            .onGloballyPositioned {
+                val b = it.boundsInRoot()
+                latestBounds[0] = IntRect(b.left.toInt(), b.top.toInt(), b.right.toInt(), b.bottom.toInt())
+            }
+            .semantics { contentDescription = semanticLabel }
+            .clickable(
+                interactionSource = interaction,
+                indication = androidx.compose.foundation.LocalIndication.current,
+                onClick = {
+                    onAnchor(latestBounds[0])
+                    onOpen()
+                },
+            )
+            .padding(horizontal = 14.dp),
+        horizontalArrangement = Arrangement.spacedBy(7.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Box(
+            Modifier
+                .size(8.dp)
+                .clip(ScallopedCookieShape(8, 0.10f))
+                .background(palette.tertiary),
+        )
+        Icon(
+            icon,
+            contentDescription = null,
+            tint = content,
+            modifier = Modifier.size(16.dp),
+        )
+        Text(
+            label,
+            style = MaterialTheme.typography.labelLarge,
+            color = content,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+        )
+    }
+}
+
+@Composable
+private fun ExpressivePanelTabs(
+    panel: PlayerPanel,
+    onSelect: (PlayerPanel) -> Unit,
+    showCover: Boolean,
+    modifier: Modifier = Modifier,
+) {
+    val palette = Expressive
+    val speed by dev.lelonio.square.playback.AudioEffects.speed.collectAsStateWithLifecycle()
+    val pitch by dev.lelonio.square.playback.AudioEffects.pitch.collectAsStateWithLifecycle()
+    val reverb by dev.lelonio.square.playback.AudioEffects.reverb.collectAsStateWithLifecycle()
+    val effectsOn = speed != 1f || pitch != 1f || reverb > 0f
+    val karaoke by dev.lelonio.square.playback.AudioEffects.karaoke.collectAsStateWithLifecycle()
+    val sdkPlayback by dev.lelonio.square.playback.websdk.WebSdkRecovery.inUse.collectAsStateWithLifecycle()
+    val karaokeOn = karaoke > 0f && !sdkPlayback
+
+    val views = remember(sdkPlayback, showCover) {
+        listOfNotNull(
+            PlayerPanel.NONE.takeIf { showCover },
+            PlayerPanel.LYRICS,
+            PlayerPanel.QUEUE,
+            PlayerPanel.EFFECTS.takeUnless { sdkPlayback },
+            PlayerPanel.INFO,
+        )
+    }
+    val selected = views.indexOf(panel).coerceAtLeast(0)
+
+    Column(
+        modifier.fillMaxWidth(),
+        horizontalAlignment = Alignment.CenterHorizontally,
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth(0.86f)
+                .padding(top = 14.dp)
+                .height(46.dp)
+                .clip(CircleShape)
+                .background(palette.surfaceContainerHigh.copy(alpha = if (palette.dark) 0.92f else 0.96f), CircleShape)
+                .border(0.8.dp, palette.outlineVariant.copy(alpha = if (palette.dark) 0.38f else 0.48f), CircleShape)
+                .padding(4.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(2.dp),
+        ) {
+            if (showCover) ExpressivePanelTab(
+                icon = PhosphorIcons.Regular.VinylRecord,
+                activeIcon = PhosphorIcons.Fill.VinylRecord,
+                label = stringResource(R.string.cover),
+                selected = selected == views.indexOf(PlayerPanel.NONE),
+                onClick = { onSelect(PlayerPanel.NONE) },
+            )
+            ExpressivePanelTab(
+                icon = PhosphorIcons.Regular.TextAa,
+                activeIcon = PhosphorIcons.Fill.TextAa,
+                label = stringResource(R.string.lyrics),
+                selected = selected == views.indexOf(PlayerPanel.LYRICS),
+                marked = karaokeOn,
+                onClick = { onSelect(PlayerPanel.LYRICS) },
+            )
+            ExpressivePanelTab(
+                icon = PhosphorIcons.Regular.Queue,
+                activeIcon = PhosphorIcons.Fill.Queue,
+                label = stringResource(R.string.queue),
+                selected = selected == views.indexOf(PlayerPanel.QUEUE),
+                onClick = { onSelect(PlayerPanel.QUEUE) },
+            )
+            if (!sdkPlayback) ExpressivePanelTab(
+                icon = PhosphorIcons.Regular.SlidersHorizontal,
+                activeIcon = PhosphorIcons.Fill.SlidersHorizontal,
+                label = stringResource(R.string.effects),
+                selected = selected == views.indexOf(PlayerPanel.EFFECTS),
+                marked = effectsOn,
+                onClick = { onSelect(PlayerPanel.EFFECTS) },
+            )
+            ExpressivePanelTab(
+                icon = PhosphorIcons.Regular.Info,
+                activeIcon = PhosphorIcons.Fill.Info,
+                label = stringResource(R.string.credits),
+                selected = selected == views.indexOf(PlayerPanel.INFO),
+                onClick = { onSelect(PlayerPanel.INFO) },
+            )
+        }
+    }
+}
+
+@Composable
+private fun androidx.compose.foundation.layout.RowScope.ExpressivePanelTab(
+    icon: androidx.compose.ui.graphics.vector.ImageVector,
+    activeIcon: androidx.compose.ui.graphics.vector.ImageVector,
+    label: String,
+    selected: Boolean,
+    marked: Boolean = false,
+    onClick: () -> Unit,
+) {
+    val palette = Expressive
+    val interaction = remember { MutableInteractionSource() }
+    val pressed by interaction.collectIsPressedAsState()
+    val scale by animateFloatAsState(
+        targetValue = if (pressed) 0.92f else 1f,
+        animationSpec = ExpressiveMotion.fastSpatialSpring(),
+        label = "expPanelTabScale",
+    )
+    val bg by animateColorAsState(
+        targetValue = if (selected) palette.secondaryContainer else Color.Transparent,
+        animationSpec = tween(200),
+        label = "expPanelTabBg",
+    )
+    val iconTint by animateColorAsState(
+        targetValue = when {
+            selected -> palette.onSecondaryContainer
+            marked -> palette.tertiary
+            else -> palette.onSurfaceVariant
+        },
+        animationSpec = tween(200),
+        label = "expPanelTabTint",
+    )
+    Box(
+        modifier = Modifier
+            .weight(1f)
+            .fillMaxHeight()
+            .graphicsLayer {
+                scaleX = scale
+                scaleY = scale
+            }
+            .clip(CircleShape)
+            .background(bg, CircleShape)
+            .clickable(
+                interactionSource = interaction,
+                indication = androidx.compose.foundation.LocalIndication.current,
+                onClick = onClick,
+            ),
+        contentAlignment = Alignment.Center,
+    ) {
+        if (marked && !selected) {
+            Box(
+                Modifier
+                    .size(28.dp)
+                    .clip(ScallopedCookieShape(8, 0.08f))
+                    .background(palette.tertiaryContainer.copy(alpha = 0.7f)),
+            )
+        }
+        Icon(
+            imageVector = if (selected) activeIcon else icon,
+            contentDescription = label,
+            tint = iconTint,
+            modifier = Modifier.size(20.dp),
+        )
+    }
+}
+
+@Composable
 private fun KaraokeBadge(amount: Float, acapella: Boolean, backdrop: Backdrop, onClick: () -> Unit) {
+    if (isExpressiveUi()) {
+        val palette = Expressive
+        val container = palette.tertiaryContainer.copy(alpha = if (palette.dark) 0.92f else 0.96f)
+        val content = palette.onTertiaryContainer
+        Row(
+            Modifier
+                .padding(top = 4.dp)
+                .clip(CircleShape)
+                .pressable(onClick, pressedScale = 0.94f)
+                .background(container, CircleShape)
+                .border(0.8.dp, palette.outlineVariant.copy(alpha = if (palette.dark) 0.35f else 0.45f), CircleShape)
+                .padding(horizontal = 12.dp, vertical = 6.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+        ) {
+            Box(
+                Modifier
+                    .size(8.dp)
+                    .clip(ScallopedCookieShape(8, 0.10f))
+                    .background(palette.tertiary),
+            )
+            Icon(
+                if (acapella) PhosphorIcons.Fill.UserSound else PhosphorIcons.Fill.MicrophoneStage,
+                contentDescription = null,
+                tint = content,
+                modifier = Modifier.size(14.dp),
+            )
+            Text(
+                stringResource(if (acapella) R.string.acapella_on else R.string.karaoke_on, (amount * 100).toInt()),
+                style = MaterialTheme.typography.labelMedium,
+                fontWeight = FontWeight.SemiBold,
+                color = content,
+            )
+        }
+        return
+    }
     Row(
         Modifier
             .padding(top = 4.dp)
@@ -3115,10 +3613,12 @@ private fun RoundGlassButton(
     size: Dp,
     modifier: Modifier = Modifier,
     enabled: Boolean = true,
+    active: Boolean = false,
     onClick: () -> Unit,
     onLongClick: (() -> Unit)? = null,
     content: @Composable () -> Unit,
 ) {
+    val activeSurface = if (active && isExpressiveUi()) Expressive.secondaryContainer else Color.Unspecified
     LiquidButton(
         onClick = { if (enabled) onClick() },
         onLongClick = if (enabled) onLongClick else null,
@@ -3132,6 +3632,7 @@ private fun RoundGlassButton(
         modifier = modifier.size(size),
         contentHeight = size,
         contentPadding = 0.dp,
+        surfaceColor = activeSurface,
         // Matched to the bottom bar and the mini player. At the upstream 2dp
         // these were the one place in the app where the glass barely frosted
         // what was behind it.
@@ -3143,16 +3644,21 @@ private fun RoundGlassButton(
 @Composable
 private fun GlassButton(
     backdrop: Backdrop,
+    active: Boolean = false,
     onClick: () -> Unit,
     content: @Composable () -> Unit,
 ) {
-    RoundGlassButton(backdrop = backdrop, size = 44.dp, onClick = onClick) { content() }
+    RoundGlassButton(backdrop = backdrop, size = 44.dp, active = active, onClick = onClick) { content() }
 }
 
 /** A control that opened the panel currently showing is coloured, not just lit. */
 @Composable
 private fun panelTint(active: Boolean) =
-    if (active) dev.lelonio.square.ui.theme.Accent else GlassInk
+    if (isExpressiveUi()) {
+        if (active) Expressive.primary else Expressive.onSurface
+    } else {
+        if (active) dev.lelonio.square.ui.theme.Accent else GlassInk
+    }
 
 /** Spotify's own green, which already means "playing over there". */
 private val ConnectedInk = androidx.compose.ui.graphics.Color(0xFF1ED760)
@@ -3789,6 +4295,7 @@ private fun SongCard(
                 positionMs = positionMs,
                 durationMs = state.durationMs,
                 onSeek = onSeek,
+                playing = state.wantsPlay,
                 accentColor = GlassInk,
                 trackColor = GlassInk.copy(alpha = 0.28f),
             )

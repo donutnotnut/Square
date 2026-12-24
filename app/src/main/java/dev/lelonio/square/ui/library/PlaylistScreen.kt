@@ -45,6 +45,8 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -59,6 +61,7 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.lazy.items
@@ -150,7 +153,10 @@ import dev.lelonio.square.ui.components.SwipeToQueue
 import dev.lelonio.square.ui.glass.LiquidButton
 import dev.lelonio.square.ui.glass.shapes.ContinuousCapsule
 import dev.lelonio.square.ui.glass.pressable
+import dev.lelonio.square.ui.theme.Expressive
+import dev.lelonio.square.ui.theme.ExpressiveMotion
 import dev.lelonio.square.ui.theme.InkDim
+import dev.lelonio.square.ui.theme.isExpressiveUi
 import dev.lelonio.square.ui.theme.footToneFor
 import dev.lelonio.square.ui.theme.rememberArtworkColor
 import dev.lelonio.square.ui.theme.rememberArtworkFootColor
@@ -2405,19 +2411,58 @@ private fun DetailHeader(
             // Shuffle, play, keep — in that order and in those three shapes,
             // which is exactly how the reference lays out a list: a round
             // control either side of one wide button that says what it does.
+            val expressive = isExpressiveUi()
             Row(
                 Modifier.gapAbove(18.dp, 12.dp, full),
-                horizontalArrangement = Arrangement.spacedBy(22.dp),
+                horizontalArrangement = Arrangement.spacedBy(if (expressive) 14.dp else 22.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                CircleAction(
-                    icon = PhosphorIcons.Bold.Shuffle,
-                    description = stringResource(R.string.shuffle),
-                    size = 46.dp,
-                    backdrop = backdrop,
-                    onClick = onShuffle,
-                    tint = ink,
-                )
+                if (expressive) {
+                    val palette = Expressive
+                    val shuffleShape = RoundedCornerShape(20.dp)
+                    val shuffleInteraction = remember { MutableInteractionSource() }
+                    val shufflePressed by shuffleInteraction.collectIsPressedAsState()
+                    val shuffleScale by animateFloatAsState(
+                        targetValue = if (shufflePressed) 0.93f else 1f,
+                        animationSpec = ExpressiveMotion.fastSpatialSpring(),
+                        label = "expShuffleScale",
+                    )
+                    Box(
+                        Modifier
+                            .height(52.dp)
+                            .widthIn(min = 58.dp)
+                            .graphicsLayer {
+                                scaleX = shuffleScale
+                                scaleY = shuffleScale
+                            }
+                            .clip(shuffleShape)
+                            .background(palette.secondaryContainer)
+                            .border(1.dp, palette.outlineVariant.copy(alpha = 0.45f), shuffleShape)
+                            .clickable(
+                                interactionSource = shuffleInteraction,
+                                indication = null,
+                                onClick = onShuffle,
+                            )
+                            .padding(horizontal = 18.dp),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Icon(
+                            PhosphorIcons.Bold.Shuffle,
+                            contentDescription = stringResource(R.string.shuffle),
+                            tint = palette.onSecondaryContainer,
+                            modifier = Modifier.size(21.dp),
+                        )
+                    }
+                } else {
+                    CircleAction(
+                        icon = PhosphorIcons.Bold.Shuffle,
+                        description = stringResource(R.string.shuffle),
+                        size = 46.dp,
+                        backdrop = backdrop,
+                        onClick = onShuffle,
+                        tint = ink,
+                    )
+                }
 
                 // The one solid control on the page, and the only one that says
                 // what it does in words.
@@ -2432,29 +2477,74 @@ private fun DetailHeader(
                 // A mixed page plays as a mix, and its button says so: the
                 // page's glass instead of the solid slab, lit by the ring the
                 // official app turns round its own.
-                if (mixOn) MixPlayButton(onPlay = onPlay, backdrop = backdrop, ink = ink, under = pageColor) else
-                Row(
-                    Modifier
-                        .softShadow(ContinuousCapsule, elevation = 20.dp, spot = 0.32f)
-                        .clip(ContinuousCapsule)
-                        .background(playFill)
-                        .pressable(onPlay, shape = ContinuousCapsule, pressedScale = 0.96f)
-                        .padding(horizontal = 30.dp, vertical = 15.dp),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    Icon(
-                        PhosphorIcons.Fill.Play,
-                        contentDescription = null,
-                        tint = playInk,
-                        modifier = Modifier.size(20.dp),
+                if (mixOn) {
+                    MixPlayButton(onPlay = onPlay, backdrop = backdrop, ink = ink, under = pageColor)
+                } else if (expressive) {
+                    val palette = Expressive
+                    val playShape = RoundedCornerShape(20.dp)
+                    val playInteraction = remember { MutableInteractionSource() }
+                    val playPressed by playInteraction.collectIsPressedAsState()
+                    val playScale by animateFloatAsState(
+                        targetValue = if (playPressed) 0.93f else 1f,
+                        animationSpec = ExpressiveMotion.fastSpatialSpring(),
+                        label = "expPlayScale",
                     )
-                    Text(
-                        stringResource(R.string.play),
-                        style = MaterialTheme.typography.titleMedium,
-                        fontWeight = FontWeight.SemiBold,
-                        color = playInk,
-                    )
+                    Row(
+                        Modifier
+                            .height(52.dp)
+                            .graphicsLayer {
+                                scaleX = playScale
+                                scaleY = playScale
+                            }
+                            .softShadow(playShape, elevation = 16.dp, spot = 0.28f)
+                            .clip(playShape)
+                            .background(palette.primary)
+                            .clickable(
+                                interactionSource = playInteraction,
+                                indication = null,
+                                onClick = onPlay,
+                            )
+                            .padding(horizontal = 28.dp),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Icon(
+                            PhosphorIcons.Fill.Play,
+                            contentDescription = null,
+                            tint = palette.onPrimary,
+                            modifier = Modifier.size(20.dp),
+                        )
+                        Text(
+                            stringResource(R.string.play),
+                            style = MaterialTheme.typography.titleMedium,
+                            fontWeight = FontWeight.Bold,
+                            color = palette.onPrimary,
+                        )
+                    }
+                } else {
+                    Row(
+                        Modifier
+                            .softShadow(ContinuousCapsule, elevation = 20.dp, spot = 0.32f)
+                            .clip(ContinuousCapsule)
+                            .background(playFill)
+                            .pressable(onPlay, shape = ContinuousCapsule, pressedScale = 0.96f)
+                            .padding(horizontal = 30.dp, vertical = 15.dp),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Icon(
+                            PhosphorIcons.Fill.Play,
+                            contentDescription = null,
+                            tint = playInk,
+                            modifier = Modifier.size(20.dp),
+                        )
+                        Text(
+                            stringResource(R.string.play),
+                            style = MaterialTheme.typography.titleMedium,
+                            fontWeight = FontWeight.SemiBold,
+                            color = playInk,
+                        )
+                    }
                 }
 
                 // Keeping the music, where the reference keeps it: opposite
@@ -2936,32 +3026,70 @@ private fun ArtistHeader(
                 // The one solid control on the page. Round rather than the
                 // capsule the other headers carry: with the name above it in
                 // capitals, a word inside the button would be a second title.
-                Box(
-                    Modifier
-                        .size(66.dp)
-                        .softShadow(CircleShape, elevation = 20.dp, spot = 0.32f)
-                        .clip(CircleShape)
-                        .background(Color.White)
-                        .pressable(onPlay, shape = CircleShape, pressedScale = 0.94f),
-                    contentAlignment = Alignment.Center,
-                ) {
-                    Icon(
-                        PhosphorIcons.Fill.Play,
-                        contentDescription = stringResource(R.string.play),
-                        tint = pageColor,
-                        modifier = Modifier
-                            // Measured off the reference: their triangle is
-                            // about 45% of the circle across, and ours was 30%
-                            // — a small mark in a large button, which reads as
-                            // the button being empty. The glyph carries its own
-                            // margin inside the icon's box, so the box has to be
-                            // larger than the triangle wanted.
-                            .size(40.dp)
-                            // The triangle's weight sits left of its own centre;
-                            // nudged back so it looks centred rather than
-                            // measuring centred.
-                            .padding(start = 2.dp),
+                if (isExpressiveUi()) {
+                    val palette = Expressive
+                    val artistPlayShape = RoundedCornerShape(20.dp)
+                    val playInteraction = remember { MutableInteractionSource() }
+                    val playPressed by playInteraction.collectIsPressedAsState()
+                    val playScale by animateFloatAsState(
+                        targetValue = if (playPressed) 0.92f else 1f,
+                        animationSpec = ExpressiveMotion.fastSpatialSpring(),
+                        label = "expArtistPlayScale",
                     )
+                    Box(
+                        Modifier
+                            .size(66.dp)
+                            .graphicsLayer {
+                                scaleX = playScale
+                                scaleY = playScale
+                            }
+                            .softShadow(artistPlayShape, elevation = 18.dp, spot = 0.28f)
+                            .clip(artistPlayShape)
+                            .background(palette.primary)
+                            .clickable(
+                                interactionSource = playInteraction,
+                                indication = null,
+                                onClick = onPlay,
+                            ),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Icon(
+                            PhosphorIcons.Fill.Play,
+                            contentDescription = stringResource(R.string.play),
+                            tint = palette.onPrimary,
+                            modifier = Modifier
+                                .size(38.dp)
+                                .padding(start = 2.dp),
+                        )
+                    }
+                } else {
+                    Box(
+                        Modifier
+                            .size(66.dp)
+                            .softShadow(CircleShape, elevation = 20.dp, spot = 0.32f)
+                            .clip(CircleShape)
+                            .background(Color.White)
+                            .pressable(onPlay, shape = CircleShape, pressedScale = 0.94f),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Icon(
+                            PhosphorIcons.Fill.Play,
+                            contentDescription = stringResource(R.string.play),
+                            tint = pageColor,
+                            modifier = Modifier
+                                // Measured off the reference: their triangle is
+                                // about 45% of the circle across, and ours was 30%
+                                // — a small mark in a large button, which reads as
+                                // the button being empty. The glyph carries its own
+                                // margin inside the icon's box, so the box has to be
+                                // larger than the triangle wanted.
+                                .size(40.dp)
+                                // The triangle's weight sits left of its own centre;
+                                // nudged back so it looks centred rather than
+                                // measuring centred.
+                                .padding(start = 2.dp),
+                        )
+                    }
                 }
 
                 // Following, said the way the reference says it. The star is
@@ -3994,7 +4122,8 @@ private fun TrackRow(
     /** Where the row is held to drag it, on a list that can be reordered. */
     dragHandle: Modifier? = null,
 ) {
-    val shape = RoundedCornerShape(14.dp)
+    val expressive = isExpressiveUi()
+    val shape = RoundedCornerShape(if (expressive) 16.dp else 14.dp)
     // Everything in the row fades together, artwork included, so it reads as
     // one thing being unavailable rather than a list of greyed-out words.
     val dim = if (unavailable) 0.38f else 1f
@@ -4007,6 +4136,8 @@ private fun TrackRow(
         if (highlight.value != to) highlight.animateTo(to, tween(260))
     }
     val rowInk = MaterialTheme.colorScheme.onSurface
+    val expressiveActiveBg = if (expressive) Expressive.secondaryContainer else Color.Transparent
+    val expressivePrimary = if (expressive) Expressive.primary else rowInk
     Row(
         modifier = Modifier
             .fillMaxWidth()
@@ -4022,16 +4153,32 @@ private fun TrackRow(
             .drawBehind {
                 val lit = highlight.value
                 if (lit <= 0f) return@drawBehind
-                val radius = androidx.compose.ui.geometry.CornerRadius(14.dp.toPx())
-                drawRoundRect(rowInk.copy(alpha = PLAYING_FILM * lit), cornerRadius = radius)
-                val rim = 0.8.dp.toPx()
-                drawRoundRect(
-                    rowInk.copy(alpha = PLAYING_RIM * lit),
-                    topLeft = androidx.compose.ui.geometry.Offset(rim / 2, rim / 2),
-                    size = androidx.compose.ui.geometry.Size(size.width - rim, size.height - rim),
-                    cornerRadius = androidx.compose.ui.geometry.CornerRadius(radius.x - rim / 2),
-                    style = androidx.compose.ui.graphics.drawscope.Stroke(rim),
-                )
+                if (expressive) {
+                    val radius = CornerRadius(16.dp.toPx())
+                    drawRoundRect(
+                        expressiveActiveBg.copy(alpha = 0.42f * lit),
+                        cornerRadius = radius,
+                    )
+                    val rim = 1.dp.toPx()
+                    drawRoundRect(
+                        expressivePrimary.copy(alpha = 0.22f * lit),
+                        topLeft = Offset(rim / 2, rim / 2),
+                        size = Size(size.width - rim, size.height - rim),
+                        cornerRadius = CornerRadius(radius.x - rim / 2),
+                        style = Stroke(rim),
+                    )
+                } else {
+                    val radius = androidx.compose.ui.geometry.CornerRadius(14.dp.toPx())
+                    drawRoundRect(rowInk.copy(alpha = PLAYING_FILM * lit), cornerRadius = radius)
+                    val rim = 0.8.dp.toPx()
+                    drawRoundRect(
+                        rowInk.copy(alpha = PLAYING_RIM * lit),
+                        topLeft = androidx.compose.ui.geometry.Offset(rim / 2, rim / 2),
+                        size = androidx.compose.ui.geometry.Size(size.width - rim, size.height - rim),
+                        cornerRadius = androidx.compose.ui.geometry.CornerRadius(radius.x - rim / 2),
+                        style = androidx.compose.ui.graphics.drawscope.Stroke(rim),
+                    )
+                }
             }
             .then(
                 if (unavailable) {
@@ -4059,7 +4206,7 @@ private fun TrackRow(
                         Icon(
                             PhosphorIcons.Fill.Waveform,
                             contentDescription = stringResource(R.string.now_playing),
-                            tint = MaterialTheme.colorScheme.onSurface,
+                            tint = if (expressive) expressivePrimary else MaterialTheme.colorScheme.onSurface,
                             modifier = Modifier.size(18.dp),
                         )
                     } else {
@@ -4089,7 +4236,7 @@ private fun TrackRow(
                     Icon(
                         PhosphorIcons.Fill.Waveform,
                         contentDescription = stringResource(R.string.now_playing),
-                        tint = Color.White,
+                        tint = if (expressive) expressivePrimary else Color.White,
                         modifier = Modifier.size(20.dp),
                     )
                 }
@@ -4111,7 +4258,7 @@ private fun TrackRow(
                 // The page's ink, bolder, rather than the accent: the accent is
                 // taken from whatever is playing, and on a record's own page it
                 // was the record's colour written on the record's colour.
-                color = MaterialTheme.colorScheme.onSurface,
+                color = if (expressive && isCurrent) expressivePrimary else MaterialTheme.colorScheme.onSurface,
                 fontWeight = if (isCurrent) FontWeight.Bold else FontWeight.SemiBold,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,

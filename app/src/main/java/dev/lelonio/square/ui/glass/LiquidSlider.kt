@@ -87,6 +87,16 @@ fun LiquidSlider(
     thumbRestScale: Float = 1f,
     thumbPressedScale: Float = 1.5f,
 ) {
+    if (dev.lelonio.square.ui.theme.isExpressiveUi()) {
+        ExpressiveThickSlider(
+            value = value,
+            onValueChange = onValueChange,
+            valueRange = valueRange,
+            onValueChangeFinished = onValueChangeFinished,
+            modifier = modifier,
+        )
+        return
+    }
 
     val trackBackdrop = rememberLayerBackdrop()
     val dispersion = LocalGlassEffectConfig.current.chromaticAberration

@@ -2,7 +2,10 @@
 
 package dev.lelonio.square.ui.settings
 
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.ui.layout.boundsInWindow
 import androidx.compose.ui.layout.onGloballyPositioned
@@ -26,6 +29,7 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListScope
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -56,6 +60,7 @@ import dev.lelonio.square.update.Updater
 import kotlinx.coroutines.launch
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import com.adamglin.PhosphorIcons
 import com.adamglin.phosphoricons.Regular
@@ -134,8 +139,13 @@ import dev.lelonio.square.ui.MainViewModel
 import dev.lelonio.square.ui.components.Artwork
 import dev.lelonio.square.ui.components.arrives
 import dev.lelonio.square.ui.glass.LiquidButton
+import dev.lelonio.square.ui.theme.Expressive
+import dev.lelonio.square.ui.theme.ExpressiveMotion
 import dev.lelonio.square.ui.theme.Ink
 import dev.lelonio.square.ui.theme.InkDim
+import dev.lelonio.square.ui.theme.ScallopedCookieShape
+import dev.lelonio.square.ui.theme.ambientCardColor
+import dev.lelonio.square.ui.theme.isExpressiveUi
 import dev.lelonio.square.ui.theme.softShadow
 
 /**
@@ -402,6 +412,7 @@ fun SettingsScreen(
             // the app was no longer signed in to.
             val youtubeName by app.youtubeAccount.accountName.collectAsStateWithLifecycle()
             val activeBackend by app.preferences.backend.collectAsStateWithLifecycle()
+            val expressive by app.preferences.materialExpressive.collectAsStateWithLifecycle()
             val signedOutOfYouTube = activeBackend == BackendId.YOUTUBE_MUSIC && youtubeName == null
             SettingsIndex(
                 name = ready?.displayName?.takeUnless { signedOutOfYouTube },
@@ -411,6 +422,8 @@ fun SettingsScreen(
                     else -> stringResource(R.string.log_in_to_resume)
                 },
                 avatarUrl = ready?.avatarUrl?.takeUnless { signedOutOfYouTube },
+                expressive = expressive,
+                onExpressiveChange = app.preferences::setMaterialExpressive,
                 tiles = tiles,
                 opened = window,
                 behind = { if (window == null) 0f else windowMotion.across },
@@ -774,6 +787,34 @@ fun SettingsScreen(
         if (shown == SettingsPage.App && "language" in openGroups) groupEnd(Group.LANGUAGE)
 
         if (shown == SettingsPage.App) groupHeading(Group.APPEARANCE, open = "appearance" in openGroups) { toggleGroup("appearance") }
+
+        if (shown == SettingsPage.App && "appearance" in openGroups) groupItem("design_style", Group.APPEARANCE) {
+            val store = remember(context) {
+                (context.applicationContext as dev.lelonio.square.SquareApplication).preferences
+            }
+            val expressive by store.materialExpressive.collectAsStateWithLifecycle()
+            Section(stringResource(R.string.design_style_section)) {
+                Row(
+                    Modifier
+                        .fillMaxWidth()
+                        .clickable { store.setMaterialExpressive(!expressive) }
+                        .padding(start = 18.dp, end = 12.dp, top = 12.dp, bottom = 12.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                ) {
+                    ExpressivePreviewBadge(active = expressive, size = 34.dp)
+                    Column(Modifier.weight(1f)) {
+                        Text(stringResource(R.string.design_expressive_title), style = MaterialTheme.typography.bodyLarge)
+                        Text(
+                            stringResource(R.string.design_expressive_note),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = if (isExpressiveUi()) Expressive.onSurfaceVariant else InkDim,
+                        )
+                    }
+                    PlainToggle(checked = expressive, onChange = store::setMaterialExpressive)
+                }
+            }
+        }
 
         // Light or dark, whatever the phone is.
         if (shown == SettingsPage.App && "appearance" in openGroups) groupItem("theme", Group.APPEARANCE) {
@@ -1193,7 +1234,7 @@ fun SettingsScreen(
     }
 
     // The grey of a tile, for the window that goes back into one.
-    val film = Ink.copy(alpha = 0.07f)
+    val film = if (isExpressiveUi()) Expressive.ambientCardColor() else Ink.copy(alpha = 0.07f)
     androidx.compose.runtime.CompositionLocalProvider(LocalSettingsAccent provides accent) {
         Box(
             Modifier
@@ -1302,6 +1343,8 @@ private fun SettingsIndex(
     name: String?,
     note: String,
     avatarUrl: String?,
+    expressive: Boolean,
+    onExpressiveChange: (Boolean) -> Unit,
     tiles: TileSpots,
     /** The page whose window is on the screen: its tile is drawn by the window. */
     opened: SettingsPage?,
@@ -1311,6 +1354,9 @@ private fun SettingsIndex(
 ) {
     // Read by the tiles as they are drawn, so it has to see the page of the moment.
     val openedNow = androidx.compose.runtime.rememberUpdatedState(opened)
+    val expressiveUi = isExpressiveUi()
+    val accountCorner = if (expressiveUi) 26.dp else 24.dp
+    val accountShape = RoundedCornerShape(accountCorner)
     Column(
         Modifier.padding(horizontal = 20.dp, vertical = 10.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp),
@@ -1329,16 +1375,26 @@ private fun SettingsIndex(
             Modifier
                 .matchParentSize()
                 .arrives("chip")
-                .clip(RoundedCornerShape(24.dp))
-                .background(dev.lelonio.square.ui.theme.pageGround())
-                .drawBehind { drawRect(filmInk.copy(alpha = 0.07f)) },
+                .clip(accountShape)
+                .then(
+                    if (expressiveUi) {
+                        val palette = Expressive
+                        Modifier
+                            .background(palette.ambientCardColor(elevated = true))
+                            .border(1.dp, palette.outlineVariant.copy(alpha = 0.45f), accountShape)
+                    } else {
+                        Modifier
+                            .background(dev.lelonio.square.ui.theme.pageGround())
+                            .drawBehind { drawRect(filmInk.copy(alpha = 0.07f)) }
+                    },
+                ),
         )
         val accountPress = remember { MutableInteractionSource() }
-        PressHighlight(accountPress, Modifier.matchParentSize())
+        PressHighlight(accountPress, Modifier.matchParentSize(), corner = accountCorner)
         Row(
             Modifier
                 .fillMaxWidth()
-                .clip(RoundedCornerShape(24.dp))
+                .clip(accountShape)
                 .clickable(interactionSource = accountPress, indication = null) { onOpen(SettingsPage.Account) }
                 .padding(16.dp),
             verticalAlignment = Alignment.CenterVertically,
@@ -1367,7 +1423,7 @@ private fun SettingsIndex(
                 Text(
                     note,
                     style = MaterialTheme.typography.bodySmall,
-                    color = InkDim,
+                    color = if (expressiveUi) Expressive.onSurfaceVariant else InkDim,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                     modifier = Modifier.arrives("caption", emerge = true),
@@ -1376,11 +1432,17 @@ private fun SettingsIndex(
             Icon(
                 PhosphorIcons.Regular.CaretRight,
                 contentDescription = null,
-                tint = InkDim,
+                tint = if (expressiveUi) Expressive.onSurfaceVariant else InkDim,
                 modifier = Modifier.arrives("chip").size(18.dp),
             )
         }
         }
+
+        ExpressiveModeCard(
+            expressive = expressive,
+            onChange = onExpressiveChange,
+            modifier = Modifier.recedes(true, behind),
+        )
 
         // Six places, and a seventh tile that is not a place: it leaves the app
         // for the Ko-fi page. Last, and in the same shape as the rest, because
@@ -1453,12 +1515,23 @@ private fun StorageChart() {
         Triple(R.string.storage_caches, caches, Ink.copy(alpha = 0.3f)),
     )
 
+    val expressiveUi = isExpressiveUi()
+    val chartShape = RoundedCornerShape(if (expressiveUi) 26.dp else 24.dp)
     Column(
         Modifier
             .padding(horizontal = 20.dp, vertical = 10.dp)
             .fillMaxWidth()
-            .clip(RoundedCornerShape(24.dp))
-            .background(Ink.copy(alpha = 0.07f))
+            .clip(chartShape)
+            .then(
+                if (expressiveUi) {
+                    val palette = Expressive
+                    Modifier
+                        .background(palette.ambientCardColor())
+                        .border(1.dp, palette.outlineVariant.copy(alpha = 0.45f), chartShape)
+                } else {
+                    Modifier.background(Ink.copy(alpha = 0.07f))
+                },
+            )
             .padding(18.dp),
         verticalArrangement = Arrangement.spacedBy(14.dp),
     ) {
@@ -1540,6 +1613,134 @@ private fun SupportTile(modifier: Modifier = Modifier, onClick: () -> Unit) {
     )
 }
 
+/**
+ * 1-tap toggle card for switching between Liquid Glass and Material 3 Expressive,
+ * featuring a live miniature scalloped expressive badge preview.
+ */
+@Composable
+private fun ExpressiveModeCard(
+    expressive: Boolean,
+    onChange: (Boolean) -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val palette = Expressive
+    val filmInk = Ink
+    val corner by animateDpAsState(
+        targetValue = if (expressive) 26.dp else 24.dp,
+        animationSpec = ExpressiveMotion.spatialSpring(),
+        label = "expCardCorner",
+    )
+    val shape = RoundedCornerShape(corner)
+    val press = remember { MutableInteractionSource() }
+    val activeBg by animateColorAsState(
+        targetValue = lerp(
+            palette.ambientCardColor(elevated = true),
+            palette.primaryContainer,
+            if (palette.dark) 0.44f else 0.56f,
+        ),
+        animationSpec = ExpressiveMotion.effectsSpring(),
+        label = "expCardBg",
+    )
+    val borderColor by animateColorAsState(
+        targetValue = if (expressive) palette.primary.copy(alpha = 0.42f) else Color.Transparent,
+        animationSpec = ExpressiveMotion.effectsSpring(),
+        label = "expCardBorder",
+    )
+
+    Box(
+        modifier
+            .fillMaxWidth()
+            .arrives("row")
+            .clip(shape)
+            .then(
+                if (expressive) {
+                    Modifier
+                        .background(activeBg)
+                        .border(1.dp, borderColor, shape)
+                } else {
+                    Modifier
+                        .background(dev.lelonio.square.ui.theme.pageGround())
+                        .drawBehind { drawRect(filmInk.copy(alpha = 0.07f)) }
+                },
+            )
+            .clickable(interactionSource = press, indication = null) { onChange(!expressive) },
+    ) {
+        PressHighlight(press, Modifier.matchParentSize(), corner = corner)
+        Row(
+            Modifier
+                .fillMaxWidth()
+                .padding(start = 16.dp, end = 14.dp, top = 14.dp, bottom = 14.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(14.dp),
+        ) {
+            ExpressivePreviewBadge(active = expressive, size = 44.dp)
+            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                Text(
+                    stringResource(R.string.design_expressive_title),
+                    style = MaterialTheme.typography.titleMedium,
+                    fontWeight = if (expressive) FontWeight.Bold else FontWeight.SemiBold,
+                    color = if (expressive) palette.onPrimaryContainer else Ink,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                Text(
+                    stringResource(R.string.design_expressive_note),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = if (expressive) palette.onSurfaceVariant else InkDim,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+            PlainToggle(checked = expressive, onChange = onChange)
+        }
+    }
+}
+
+/** Miniature live Material 3 Expressive preview medallion with scalloped cookie shape and tertiary accent dot. */
+@Composable
+private fun ExpressivePreviewBadge(
+    active: Boolean,
+    size: Dp = 44.dp,
+) {
+    val palette = Expressive
+    val cookieShape = remember { ScallopedCookieShape(8, 0.085f) }
+    val badgeBg by animateColorAsState(
+        targetValue = if (active) palette.primary else palette.primaryContainer,
+        animationSpec = ExpressiveMotion.effectsSpring(),
+        label = "expBadgeBg",
+    )
+    val iconTint by animateColorAsState(
+        targetValue = if (active) palette.onPrimary else palette.onPrimaryContainer,
+        animationSpec = ExpressiveMotion.effectsSpring(),
+        label = "expBadgeIcon",
+    )
+    val dotSize = if (size >= 40.dp) 12.dp else 9.dp
+    Box(Modifier.size(size), contentAlignment = Alignment.Center) {
+        Box(
+            Modifier
+                .fillMaxSize()
+                .clip(cookieShape)
+                .background(badgeBg),
+            contentAlignment = Alignment.Center,
+        ) {
+            Icon(
+                PhosphorIcons.Regular.Palette,
+                contentDescription = null,
+                tint = iconTint,
+                modifier = Modifier.size(size * 0.48f),
+            )
+        }
+        Box(
+            Modifier
+                .align(Alignment.BottomEnd)
+                .size(dotSize)
+                .clip(CircleShape)
+                .background(palette.tertiary)
+                .border(1.5.dp, if (active) palette.primaryContainer else palette.surfaceContainer, CircleShape),
+        )
+    }
+}
+
 /** The shape every tile on the index has. */
 @Composable
 private fun Tile(
@@ -1549,25 +1750,52 @@ private fun Tile(
     modifier: Modifier = Modifier,
     onClick: () -> Unit,
 ) {
+    val expressiveUi = isExpressiveUi()
+    val tileCorner = if (expressiveUi) 26.dp else 24.dp
+    val tileShape = RoundedCornerShape(tileCorner)
     val filmInk = Ink
     val press = remember { MutableInteractionSource() }
     Box(
         modifier
             .arrives("row")
             .heightIn(min = 132.dp)
-            .clip(RoundedCornerShape(24.dp))
-            // A ground under the film, or what is behind shows through the tile as it grows.
-            .background(dev.lelonio.square.ui.theme.pageGround())
-            .drawBehind { drawRect(filmInk.copy(alpha = 0.07f)) }
+            .clip(tileShape)
+            .then(
+                if (expressiveUi) {
+                    val palette = Expressive
+                    Modifier
+                        .background(palette.ambientCardColor())
+                        .border(1.dp, palette.outlineVariant.copy(alpha = 0.45f), tileShape)
+                } else {
+                    // A ground under the film, or what is behind shows through the tile as it grows.
+                    Modifier
+                        .background(dev.lelonio.square.ui.theme.pageGround())
+                        .drawBehind { drawRect(filmInk.copy(alpha = 0.07f)) }
+                },
+            )
             .clickable(interactionSource = press, indication = null, onClick = onClick),
         propagateMinConstraints = true,
     ) {
-    PressHighlight(press, Modifier.matchParentSize())
+    PressHighlight(press, Modifier.matchParentSize(), corner = tileCorner)
     Column(
         Modifier.padding(16.dp),
         verticalArrangement = Arrangement.spacedBy(10.dp),
     ) {
-        RowIcon(icon)
+        if (expressiveUi) {
+            val palette = Expressive
+            val cookieShape = remember { ScallopedCookieShape(8, 0.085f) }
+            Box(
+                Modifier
+                    .size(38.dp)
+                    .clip(cookieShape)
+                    .background(palette.secondaryContainer),
+                contentAlignment = Alignment.Center,
+            ) {
+                Icon(icon, contentDescription = null, tint = palette.onSecondaryContainer, modifier = Modifier.size(19.dp))
+            }
+        } else {
+            RowIcon(icon)
+        }
         Spacer(Modifier.weight(1f))
         Text(
             title,
@@ -1578,7 +1806,7 @@ private fun Tile(
         Text(
             summary,
             style = MaterialTheme.typography.bodySmall,
-            color = InkDim,
+            color = if (expressiveUi) Expressive.onSurfaceVariant else InkDim,
             maxLines = 2,
             overflow = TextOverflow.Ellipsis,
         )
@@ -1591,10 +1819,10 @@ private fun Tile(
  * page grows out of it.
  */
 @Composable
-private fun PressHighlight(source: MutableInteractionSource, modifier: Modifier) {
+private fun PressHighlight(source: MutableInteractionSource, modifier: Modifier, corner: Dp = 24.dp) {
     Box(
         modifier
-            .clip(RoundedCornerShape(24.dp))
+            .clip(RoundedCornerShape(corner))
             .indication(source, LocalIndication.current),
     )
 }
@@ -2634,20 +2862,31 @@ private fun DownloadSwitch(
 private fun Section(title: String?, content: @Composable () -> Unit) {
     // Under a group of the same name, said once, by the group.
     val group = LocalGroupTitle.current
+    val expressiveUi = isExpressiveUi()
+    val sectionShape = RoundedCornerShape(if (expressiveUi) 26.dp else 22.dp)
     Column(Modifier.padding(horizontal = 20.dp, vertical = 10.dp)) {
         if (title != null && !title.equals(group, ignoreCase = true)) {
             Text(
                 title.uppercase(),
                 style = MaterialTheme.typography.labelLarge,
-                color = InkDim,
+                color = if (expressiveUi) Expressive.primary else InkDim,
                 modifier = Modifier.padding(start = 6.dp, bottom = 8.dp),
             )
         }
         Column(
             Modifier
                 .fillMaxWidth()
-                .clip(RoundedCornerShape(22.dp))
-                .background(Ink.copy(alpha = 0.07f)),
+                .clip(sectionShape)
+                .then(
+                    if (expressiveUi) {
+                        val palette = Expressive
+                        Modifier
+                            .background(palette.ambientCardColor())
+                            .border(1.dp, palette.outlineVariant.copy(alpha = 0.45f), sectionShape)
+                    } else {
+                        Modifier.background(Ink.copy(alpha = 0.07f))
+                    },
+                ),
             content = { content() },
         )
     }
@@ -2765,6 +3004,20 @@ private fun LazyListScope.groupEnd(group: Group) =
  */
 @Composable
 private fun GroupMark(icon: ImageVector) {
+    if (isExpressiveUi()) {
+        val palette = Expressive
+        val cookieShape = remember { ScallopedCookieShape(8, 0.085f) }
+        Box(
+            Modifier
+                .size(42.dp)
+                .clip(cookieShape)
+                .background(palette.secondaryContainer),
+            contentAlignment = Alignment.Center,
+        ) {
+            Icon(icon, contentDescription = null, tint = palette.onSecondaryContainer, modifier = Modifier.size(21.dp))
+        }
+        return
+    }
     val accent = settingsAccent()
     Box(
         Modifier
@@ -2779,7 +3032,12 @@ private fun GroupMark(icon: ImageVector) {
 
 /** The ground of a group's panel: under the sections' own cards, which stand out on it. */
 @Composable
-private fun groupPanel(): Color = Ink.copy(alpha = 0.045f)
+private fun groupPanel(): Color = if (isExpressiveUi()) {
+    val palette = Expressive
+    palette.surfaceContainerLow.copy(alpha = if (palette.dark) 0.72f else 0.80f)
+} else {
+    Ink.copy(alpha = 0.045f)
+}
 
 /** How far a group's panel sits from the edge: outside the sections' own cards. */
 private val GROUP_MARGIN = 10.dp
@@ -2922,6 +3180,60 @@ private fun ChoiceRow(
     icon: ImageVector? = null,
     onClick: () -> Unit,
 ) {
+    if (isExpressiveUi()) {
+        val palette = Expressive
+        val cookieShape = remember { ScallopedCookieShape(8, 0.085f) }
+        Row(
+            Modifier
+                .fillMaxWidth()
+                .background(if (selected) palette.secondaryContainer.copy(alpha = 0.45f) else Color.Transparent)
+                .clickable(onClick = onClick)
+                .padding(horizontal = 18.dp, vertical = 12.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            icon?.let {
+                Box(
+                    Modifier
+                        .size(32.dp)
+                        .clip(if (selected) cookieShape else RoundedCornerShape(11.dp))
+                        .background(if (selected) palette.primaryContainer else palette.secondaryContainer),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Icon(
+                        it,
+                        contentDescription = null,
+                        tint = if (selected) palette.onPrimaryContainer else palette.onSecondaryContainer,
+                        modifier = Modifier.size(17.dp),
+                    )
+                }
+            }
+            Text(
+                label,
+                style = MaterialTheme.typography.bodyLarge,
+                fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
+                color = if (selected) palette.onSurface else palette.onSurfaceVariant,
+                modifier = Modifier.weight(1f),
+            )
+            if (selected) {
+                Box(
+                    Modifier
+                        .size(24.dp)
+                        .clip(cookieShape)
+                        .background(palette.primary),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Icon(
+                        PhosphorIcons.Regular.Check,
+                        contentDescription = null,
+                        tint = palette.onPrimary,
+                        modifier = Modifier.size(13.dp),
+                    )
+                }
+            }
+        }
+        return
+    }
     Row(
         Modifier
             .fillMaxWidth()
@@ -2950,12 +3262,17 @@ private fun ChoiceRow(
 
 @Composable
 private fun RowDivider() {
+    val color = if (isExpressiveUi()) {
+        Expressive.outlineVariant.copy(alpha = 0.45f)
+    } else {
+        Ink.copy(alpha = 0.08f)
+    }
     Box(
         Modifier
             .fillMaxWidth()
             .padding(start = 18.dp)
             .height(1.dp)
-            .background(Ink.copy(alpha = 0.08f)),
+            .background(color),
     )
 }
 

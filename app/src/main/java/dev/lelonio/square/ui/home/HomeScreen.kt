@@ -11,6 +11,7 @@ import dev.lelonio.square.ui.PageCard
 import androidx.annotation.StringRes
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.Box
@@ -96,8 +97,12 @@ import androidx.compose.ui.unit.Constraints
 import dev.lelonio.square.ui.glass.LiquidButton
 import dev.lelonio.square.ui.glass.pressable
 import dev.lelonio.square.ui.player.GlassFilm
+import dev.lelonio.square.ui.theme.Expressive
 import dev.lelonio.square.ui.theme.Ink
 import dev.lelonio.square.ui.theme.InkDim
+import dev.lelonio.square.ui.theme.ScallopedCookieShape
+import dev.lelonio.square.ui.theme.ambientCardColor
+import dev.lelonio.square.ui.theme.isExpressiveUi
 import dev.lelonio.square.ui.theme.softShadow
 import java.util.Calendar
 
@@ -814,6 +819,8 @@ private fun Header(
                 //
                 // Height goes with the alpha, so the collapsed header is a bar
                 // rather than a bar with a blank line in it.
+                val expressive = isExpressiveUi()
+                val overlineTint = if (expressive) Expressive.primary else InkDim
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
                     modifier = Modifier
@@ -836,7 +843,7 @@ private fun Header(
                     Icon(
                         serviceIcon,
                         contentDescription = stringResource(service),
-                        tint = InkDim,
+                        tint = overlineTint,
                         modifier = Modifier
                             .padding(end = 6.dp)
                             .size(15.dp),
@@ -848,14 +855,14 @@ private fun Header(
                         ).joinToString(" · "),
                         modifier = Modifier.weight(1f, fill = false),
                         style = MaterialTheme.typography.labelLarge,
-                        color = InkDim,
+                        color = overlineTint,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
                     )
                     Icon(
                         PhosphorIcons.Regular.ArrowsLeftRight,
                         contentDescription = null,
-                        tint = InkDim,
+                        tint = overlineTint,
                         modifier = Modifier.padding(start = 6.dp).size(14.dp),
                     )
                 }
@@ -903,25 +910,55 @@ private fun Header(
 
                 // The gap sits outside the picture, so that what travels between
                 // tabs is the picture alone, the same size on every tab.
+                val expressiveHeader = isExpressiveUi()
                 androidx.compose.foundation.layout.Box(Modifier.padding(start = 14.dp)) {
-                    dev.lelonio.square.ui.components.ProfilePicture(
-                        url = avatarUrl,
-                        name = name,
-                        size = 46.dp,
-                        modifier = Modifier
-                            .arrives("button")
-                            // Measured from the scroll rather than sized in
-                            // composition; see the note on `collapse`.
-                            .layout { measurable, _ ->
-                                val side = lerp(46.dp, 36.dp, collapse()).roundToPx()
-                                val placeable = measurable.measure(Constraints.fixed(side, side))
-                                layout(side, side) { placeable.place(0, 0) }
-                            }
-                            .clip(CircleShape)
-                            .pressable(onOpenSettings, pressedScale = 0.90f)
-                            .softShadow(CircleShape, elevation = 10.dp),
-                        decodeSize = 46.dp,
-                    )
+                    if (expressiveHeader) {
+                        val cookieShape = remember { ScallopedCookieShape(lobes = 10, amplitude = 0.055f) }
+                        Box(
+                            modifier = Modifier
+                                .arrives("button")
+                                .layout { measurable, _ ->
+                                    val side = lerp(48.dp, 38.dp, collapse()).roundToPx()
+                                    val placeable = measurable.measure(Constraints.fixed(side, side))
+                                    layout(side, side) { placeable.place(0, 0) }
+                                }
+                                .clip(cookieShape)
+                                .background(Expressive.primaryContainer)
+                                .border(1.2.dp, Expressive.primary.copy(alpha = 0.35f), cookieShape)
+                                .pressable(onOpenSettings, pressedScale = 0.90f)
+                                .padding(4.dp),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            dev.lelonio.square.ui.components.ProfilePicture(
+                                url = avatarUrl,
+                                name = name,
+                                size = 40.dp,
+                                modifier = Modifier
+                                    .fillMaxSize()
+                                    .clip(CircleShape),
+                                decodeSize = 46.dp,
+                            )
+                        }
+                    } else {
+                        dev.lelonio.square.ui.components.ProfilePicture(
+                            url = avatarUrl,
+                            name = name,
+                            size = 46.dp,
+                            modifier = Modifier
+                                .arrives("button")
+                                // Measured from the scroll rather than sized in
+                                // composition; see the note on `collapse`.
+                                .layout { measurable, _ ->
+                                    val side = lerp(46.dp, 36.dp, collapse()).roundToPx()
+                                    val placeable = measurable.measure(Constraints.fixed(side, side))
+                                    layout(side, side) { placeable.place(0, 0) }
+                                }
+                                .clip(CircleShape)
+                                .pressable(onOpenSettings, pressedScale = 0.90f)
+                                .softShadow(CircleShape, elevation = 10.dp),
+                            decodeSize = 46.dp,
+                        )
+                    }
                 }
             }
         }
@@ -1098,75 +1135,139 @@ private fun WrappedHero(background: dev.lelonio.square.data.SpotifyWrapped.Anima
 @Composable
 private fun FeedCard(item: SearchItem, onClick: () -> Unit) {
     dev.lelonio.square.ui.perf.PrefetchPageTint(item.uri, item.title)
-    val shape = RoundedCornerShape(28.dp)
+    val expressive = isExpressiveUi()
+    val shape = RoundedCornerShape(if (expressive) 20.dp else 28.dp)
     PageCard { card ->
-        Box(
-            Modifier
-                .padding(horizontal = 20.dp, vertical = 8.dp)
-                .fillMaxWidth()
-                .softShadow(shape, elevation = 26.dp, spot = 0.55f)
-                .clip(shape)
-                .then(card)
-                .pressable(onClick, pressedScale = 0.98f),
-        ) {
-            // The same cover twice, and that is the point.
-            //
-            // Spotify serves album art at 640px and no larger, so a cover stretched
-            // across a 1080px-wide card is upscaled by nearly two and looks soft —
-            // which is exactly the "low quality covers" this replaced. The
-            // background is allowed to be soft, so it takes the full width; the copy
-            // that has to be sharp is drawn well under its native size.
-            //
-            // Softened by decoding it tiny and letting the upscale blur it, rather
-            // than by `Modifier.blur`. That modifier renders into a layer of its own
-            // which is not bound by this box's clip, so it painted a hard black
-            // rectangle past the card's rounded corners and up into the header.
-            val behind = remember { PageArea() }
-            CompositionLocalProvider(LocalPageArea provides behind) {
-                Artwork(
-                    url = item.artworkUrl,
-                    title = item.title,
-                    modifier = Modifier.matchParentSize(),
-                    corner = 0.dp,
-                    decodeSize = 24.dp,
-                )
-            }
-            Box(Modifier.matchParentSize().background(Color.Black.copy(alpha = 0.42f)))
-
-            Column(
+        if (expressive) {
+            val palette = Expressive
+            Box(
                 Modifier
+                    .padding(horizontal = 20.dp, vertical = 8.dp)
                     .fillMaxWidth()
-                    .padding(20.dp),
-                horizontalAlignment = Alignment.CenterHorizontally,
+                    .clip(shape)
+                    .background(palette.ambientCardColor(elevated = true))
+                    .border(1.dp, palette.outlineVariant.copy(alpha = 0.5f), shape)
+                    .then(card)
+                    .pressable(onClick, shape = shape, pressedScale = 0.98f),
             ) {
-                Artwork(
-                    url = item.artworkUrl,
-                    title = item.title,
-                    modifier = Modifier
-                        .size(COVER_SIZE)
-                        .softShadow(RoundedCornerShape(18.dp), elevation = 24.dp, spot = 0.5f),
-                    corner = 18.dp,
-                    decodeSize = COVER_SIZE,
-                )
-                Text(
-                    item.title,
-                    style = MaterialTheme.typography.headlineLarge,
-                    color = Color.White,
-                    textAlign = TextAlign.Center,
-                    maxLines = 2,
-                    overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.padding(top = 18.dp),
-                )
-                if (item.subtitle.isNotBlank()) {
-                    Text(
-                        item.subtitle,
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = Color.White.copy(alpha = 0.76f),
-                        textAlign = TextAlign.Center,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier.padding(top = 3.dp),
+                val behind = remember { PageArea() }
+                CompositionLocalProvider(LocalPageArea provides behind) {
+                    Artwork(
+                        url = item.artworkUrl,
+                        title = item.title,
+                        modifier = Modifier.matchParentSize(),
+                        corner = 0.dp,
+                        decodeSize = 24.dp,
                     )
+                }
+                Box(Modifier.matchParentSize().background(palette.surfaceContainerHigh.copy(alpha = if (palette.dark) 0.76f else 0.84f)))
+
+                Column(
+                    Modifier
+                        .fillMaxWidth()
+                        .padding(20.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                ) {
+                    Artwork(
+                        url = item.artworkUrl,
+                        title = item.title,
+                        modifier = Modifier
+                            .size(COVER_SIZE)
+                            .softShadow(RoundedCornerShape(14.dp), elevation = 18.dp, spot = 0.35f),
+                        corner = 14.dp,
+                        decodeSize = COVER_SIZE,
+                    )
+                    Text(
+                        item.title,
+                        style = MaterialTheme.typography.headlineLarge,
+                        color = palette.onSurface,
+                        textAlign = TextAlign.Center,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.padding(top = 18.dp),
+                    )
+                    if (item.subtitle.isNotBlank()) {
+                        Text(
+                            item.subtitle,
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = palette.onSurfaceVariant,
+                            textAlign = TextAlign.Center,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.padding(top = 3.dp),
+                        )
+                    }
+                }
+            }
+        } else {
+            Box(
+                Modifier
+                    .padding(horizontal = 20.dp, vertical = 8.dp)
+                    .fillMaxWidth()
+                    .softShadow(shape, elevation = 26.dp, spot = 0.55f)
+                    .clip(shape)
+                    .then(card)
+                    .pressable(onClick, pressedScale = 0.98f),
+            ) {
+                // The same cover twice, and that is the point.
+                //
+                // Spotify serves album art at 640px and no larger, so a cover stretched
+                // across a 1080px-wide card is upscaled by nearly two and looks soft —
+                // which is exactly the "low quality covers" this replaced. The
+                // background is allowed to be soft, so it takes the full width; the copy
+                // that has to be sharp is drawn well under its native size.
+                //
+                // Softened by decoding it tiny and letting the upscale blur it, rather
+                // than by `Modifier.blur`. That modifier renders into a layer of its own
+                // which is not bound by this box's clip, so it painted a hard black
+                // rectangle past the card's rounded corners and up into the header.
+                val behind = remember { PageArea() }
+                CompositionLocalProvider(LocalPageArea provides behind) {
+                    Artwork(
+                        url = item.artworkUrl,
+                        title = item.title,
+                        modifier = Modifier.matchParentSize(),
+                        corner = 0.dp,
+                        decodeSize = 24.dp,
+                    )
+                }
+                Box(Modifier.matchParentSize().background(Color.Black.copy(alpha = 0.42f)))
+
+                Column(
+                    Modifier
+                        .fillMaxWidth()
+                        .padding(20.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                ) {
+                    Artwork(
+                        url = item.artworkUrl,
+                        title = item.title,
+                        modifier = Modifier
+                            .size(COVER_SIZE)
+                            .softShadow(RoundedCornerShape(18.dp), elevation = 24.dp, spot = 0.5f),
+                        corner = 18.dp,
+                        decodeSize = COVER_SIZE,
+                    )
+                    Text(
+                        item.title,
+                        style = MaterialTheme.typography.headlineLarge,
+                        color = Color.White,
+                        textAlign = TextAlign.Center,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.padding(top = 18.dp),
+                    )
+                    if (item.subtitle.isNotBlank()) {
+                        Text(
+                            item.subtitle,
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = Color.White.copy(alpha = 0.76f),
+                            textAlign = TextAlign.Center,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.padding(top = 3.dp),
+                        )
+                    }
                 }
             }
         }
@@ -1184,29 +1285,64 @@ private const val ARTIST_COLUMNS = 3
  */
 @Composable
 private fun ArtistCell(artist: SearchItem, modifier: Modifier = Modifier, onClick: () -> Unit) {
+    val expressive = isExpressiveUi()
     PageCard { card ->
-        Column(
-            modifier.then(card).pressable(onClick),
-            horizontalAlignment = Alignment.CenterHorizontally,
-        ) {
-            Artwork(
-                url = artist.artworkUrl,
-                title = artist.title,
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .aspectRatio(1f)
-                    .softShadow(CircleShape, elevation = 14.dp),
-                corner = 200.dp,
-                decodeSize = 160.dp,
-            )
-            Text(
-                artist.title,
-                style = MaterialTheme.typography.bodyMedium,
-                maxLines = 2,
-                overflow = TextOverflow.Ellipsis,
-                textAlign = TextAlign.Center,
-                modifier = Modifier.arrives("caption").padding(top = 10.dp),
-            )
+        if (expressive) {
+            val palette = Expressive
+            val shape = RoundedCornerShape(20.dp)
+            Column(
+                modifier
+                    .clip(shape)
+                    .background(palette.ambientCardColor())
+                    .border(1.dp, palette.outlineVariant.copy(alpha = 0.45f), shape)
+                    .then(card)
+                    .pressable(onClick, shape = shape)
+                    .padding(10.dp),
+                horizontalAlignment = Alignment.CenterHorizontally,
+            ) {
+                Artwork(
+                    url = artist.artworkUrl,
+                    title = artist.title,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .aspectRatio(1f),
+                    corner = 200.dp,
+                    decodeSize = 160.dp,
+                )
+                Text(
+                    artist.title,
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = palette.onSurface,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
+                    textAlign = TextAlign.Center,
+                    modifier = Modifier.arrives("caption").padding(top = 10.dp),
+                )
+            }
+        } else {
+            Column(
+                modifier.then(card).pressable(onClick),
+                horizontalAlignment = Alignment.CenterHorizontally,
+            ) {
+                Artwork(
+                    url = artist.artworkUrl,
+                    title = artist.title,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .aspectRatio(1f)
+                        .softShadow(CircleShape, elevation = 14.dp),
+                    corner = 200.dp,
+                    decodeSize = 160.dp,
+                )
+                Text(
+                    artist.title,
+                    style = MaterialTheme.typography.bodyMedium,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
+                    textAlign = TextAlign.Center,
+                    modifier = Modifier.arrives("caption").padding(top = 10.dp),
+                )
+            }
         }
     }
 }
@@ -1215,73 +1351,63 @@ private fun ArtistCell(artist: SearchItem, modifier: Modifier = Modifier, onClic
 @Composable
 private fun ArtistTile(artist: SearchItem, onClick: () -> Unit) {
     dev.lelonio.square.ui.perf.PrefetchPageTint(artist.uri, artist.title)
+    val expressive = isExpressiveUi()
     PageCard { card ->
-        Column(
-            Modifier
-                .width(110.dp)
-                .then(card)
-                .pressable(onClick),
-            horizontalAlignment = Alignment.CenterHorizontally,
-        ) {
-            Artwork(
-                url = artist.artworkUrl,
-                title = artist.title,
-                modifier = Modifier
-                    .size(110.dp)
-                    .softShadow(CircleShape, elevation = 14.dp),
-                corner = 55.dp,
-                decodeSize = 110.dp,
-            )
-            Text(
-                artist.title,
-                style = MaterialTheme.typography.bodyMedium,
-                maxLines = 2,
-                overflow = TextOverflow.Ellipsis,
-                textAlign = TextAlign.Center,
-                modifier = Modifier.arrives("caption").padding(top = 10.dp),
-            )
-        }
-    }
-}
-
-@Composable
-private fun PlaylistTile(playlist: CatalogPlaylist, onClick: () -> Unit) {
-    dev.lelonio.square.ui.perf.PrefetchPageTint(playlist.uri, playlist.name)
-    // A portrait among covers: the one shape difference a shelf of people
-    // needs, and the reason an artist row reads as people at a glance.
-    val corner = if (playlist.isArtist) 76.dp else 20.dp
-    PageCard { card ->
-        Column(
-            Modifier
-                .width(152.dp)
-                .then(card)
-                .pressable(onClick),
-        ) {
-            Artwork(
-                url = playlist.artworkUrl,
-                title = playlist.name,
-                modifier = Modifier
-                    .size(152.dp)
-                    .softShadow(RoundedCornerShape(corner), elevation = 18.dp),
-                corner = corner,
-            )
-            Text(
-                playlist.name,
-                style = MaterialTheme.typography.titleMedium,
-                // One line where there is something written under it, or the two
-                // together push the next shelf off its own baseline.
-                maxLines = if (playlist.subtitle == null) 2 else 1,
-                overflow = TextOverflow.Ellipsis,
-                modifier = Modifier.arrives("caption").padding(top = 10.dp, start = 2.dp, end = 2.dp),
-            )
-            playlist.subtitle?.let {
+        if (expressive) {
+            val palette = Expressive
+            val shape = RoundedCornerShape(20.dp)
+            Column(
+                Modifier
+                    .width(126.dp)
+                    .clip(shape)
+                    .background(palette.ambientCardColor())
+                    .border(1.dp, palette.outlineVariant.copy(alpha = 0.45f), shape)
+                    .then(card)
+                    .pressable(onClick, shape = shape)
+                    .padding(10.dp),
+                horizontalAlignment = Alignment.CenterHorizontally,
+            ) {
+                Artwork(
+                    url = artist.artworkUrl,
+                    title = artist.title,
+                    modifier = Modifier.size(106.dp),
+                    corner = 53.dp,
+                    decodeSize = 110.dp,
+                )
                 Text(
-                    it,
-                    style = MaterialTheme.typography.bodySmall,
-                    color = InkDim,
-                    maxLines = 1,
+                    artist.title,
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = palette.onSurface,
+                    maxLines = 2,
                     overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.arrives("caption").padding(start = 2.dp, end = 2.dp),
+                    textAlign = TextAlign.Center,
+                    modifier = Modifier.arrives("caption").padding(top = 10.dp),
+                )
+            }
+        } else {
+            Column(
+                Modifier
+                    .width(110.dp)
+                    .then(card)
+                    .pressable(onClick),
+                horizontalAlignment = Alignment.CenterHorizontally,
+            ) {
+                Artwork(
+                    url = artist.artworkUrl,
+                    title = artist.title,
+                    modifier = Modifier
+                        .size(110.dp)
+                        .softShadow(CircleShape, elevation = 14.dp),
+                    corner = 55.dp,
+                    decodeSize = 110.dp,
+                )
+                Text(
+                    artist.title,
+                    style = MaterialTheme.typography.bodyMedium,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
+                    textAlign = TextAlign.Center,
+                    modifier = Modifier.arrives("caption").padding(top = 10.dp),
                 )
             }
         }
@@ -1289,38 +1415,164 @@ private fun PlaylistTile(playlist: CatalogPlaylist, onClick: () -> Unit) {
 }
 
 @Composable
+private fun PlaylistTile(playlist: CatalogPlaylist, onClick: () -> Unit) {
+    dev.lelonio.square.ui.perf.PrefetchPageTint(playlist.uri, playlist.name)
+    val expressive = isExpressiveUi()
+    // A portrait among covers: the one shape difference a shelf of people
+    // needs, and the reason an artist row reads as people at a glance.
+    val corner = if (playlist.isArtist) 76.dp else 20.dp
+    PageCard { card ->
+        if (expressive) {
+            val palette = Expressive
+            val cardShape = RoundedCornerShape(20.dp)
+            val artCorner = if (playlist.isArtist) 72.dp else 14.dp
+            Column(
+                Modifier
+                    .width(164.dp)
+                    .clip(cardShape)
+                    .background(palette.ambientCardColor())
+                    .border(1.dp, palette.outlineVariant.copy(alpha = 0.45f), cardShape)
+                    .then(card)
+                    .pressable(onClick, shape = cardShape)
+                    .padding(10.dp),
+            ) {
+                Artwork(
+                    url = playlist.artworkUrl,
+                    title = playlist.name,
+                    modifier = Modifier.size(144.dp),
+                    corner = artCorner,
+                )
+                Text(
+                    playlist.name,
+                    style = MaterialTheme.typography.titleMedium,
+                    color = palette.onSurface,
+                    // One line where there is something written under it, or the two
+                    // together push the next shelf off its own baseline.
+                    maxLines = if (playlist.subtitle == null) 2 else 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.arrives("caption").padding(top = 10.dp, start = 2.dp, end = 2.dp),
+                )
+                playlist.subtitle?.let {
+                    Text(
+                        it,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = palette.onSurfaceVariant,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.arrives("caption").padding(start = 2.dp, end = 2.dp),
+                    )
+                }
+            }
+        } else {
+            Column(
+                Modifier
+                    .width(152.dp)
+                    .then(card)
+                    .pressable(onClick),
+            ) {
+                Artwork(
+                    url = playlist.artworkUrl,
+                    title = playlist.name,
+                    modifier = Modifier
+                        .size(152.dp)
+                        .softShadow(RoundedCornerShape(corner), elevation = 18.dp),
+                    corner = corner,
+                )
+                Text(
+                    playlist.name,
+                    style = MaterialTheme.typography.titleMedium,
+                    // One line where there is something written under it, or the two
+                    // together push the next shelf off its own baseline.
+                    maxLines = if (playlist.subtitle == null) 2 else 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.arrives("caption").padding(top = 10.dp, start = 2.dp, end = 2.dp),
+                )
+                playlist.subtitle?.let {
+                    Text(
+                        it,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = InkDim,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.arrives("caption").padding(start = 2.dp, end = 2.dp),
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
 private fun TrackTile(track: CatalogTrack, onClick: () -> Unit) {
-    Column(
-        // No clip on the column: it would cut off the artwork's drop shadow,
-        // which spreads wider than the tile itself.
-        Modifier
-            .width(128.dp)
-            .pressable(onClick),
-    ) {
-        Artwork(
-            url = track.artworkUrl,
-            title = track.name,
-            modifier = Modifier
-                .size(128.dp)
-                .softShadow(RoundedCornerShape(18.dp), elevation = 14.dp),
-            corner = 18.dp,
-            decodeSize = 128.dp,
-        )
-        Text(
-            track.name,
-            style = MaterialTheme.typography.titleMedium,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis,
-            modifier = Modifier.arrives("caption").padding(top = 10.dp, start = 2.dp, end = 2.dp),
-        )
-        Text(
-            track.artist,
-            style = MaterialTheme.typography.bodySmall,
-            color = InkDim,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis,
-            modifier = Modifier.arrives("caption").padding(start = 2.dp, end = 2.dp),
-        )
+    if (isExpressiveUi()) {
+        val palette = Expressive
+        val cardShape = RoundedCornerShape(20.dp)
+        Column(
+            Modifier
+                .width(144.dp)
+                .clip(cardShape)
+                .background(palette.ambientCardColor())
+                .border(1.dp, palette.outlineVariant.copy(alpha = 0.45f), cardShape)
+                .pressable(onClick, shape = cardShape)
+                .padding(10.dp),
+        ) {
+            Artwork(
+                url = track.artworkUrl,
+                title = track.name,
+                modifier = Modifier.size(124.dp),
+                corner = 14.dp,
+                decodeSize = 128.dp,
+            )
+            Text(
+                track.name,
+                style = MaterialTheme.typography.titleMedium,
+                color = palette.onSurface,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.arrives("caption").padding(top = 10.dp, start = 2.dp, end = 2.dp),
+            )
+            Text(
+                track.artist,
+                style = MaterialTheme.typography.bodySmall,
+                color = palette.onSurfaceVariant,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.arrives("caption").padding(start = 2.dp, end = 2.dp),
+            )
+        }
+    } else {
+        Column(
+            // No clip on the column: it would cut off the artwork's drop shadow,
+            // which spreads wider than the tile itself.
+            Modifier
+                .width(128.dp)
+                .pressable(onClick),
+        ) {
+            Artwork(
+                url = track.artworkUrl,
+                title = track.name,
+                modifier = Modifier
+                    .size(128.dp)
+                    .softShadow(RoundedCornerShape(18.dp), elevation = 14.dp),
+                corner = 18.dp,
+                decodeSize = 128.dp,
+            )
+            Text(
+                track.name,
+                style = MaterialTheme.typography.titleMedium,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.arrives("caption").padding(top = 10.dp, start = 2.dp, end = 2.dp),
+            )
+            Text(
+                track.artist,
+                style = MaterialTheme.typography.bodySmall,
+                color = InkDim,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.arrives("caption").padding(start = 2.dp, end = 2.dp),
+            )
+        }
     }
 }
 
@@ -1340,7 +1592,8 @@ private fun SkeletonSection(
     round: Boolean = false,
     card: Boolean = false,
 ) {
-    val fill = Ink.copy(alpha = 0.07f)
+    val expressive = isExpressiveUi()
+    val fill = if (expressive) Expressive.surfaceContainerHigh.copy(alpha = 0.65f) else Ink.copy(alpha = 0.07f)
     // Comes up like what it stands for, so a page still on its way moves too.
     Column(Modifier.arrives("row").padding(top = 22.dp)) {
         // Stands in for the heading.
@@ -1358,7 +1611,7 @@ private fun SkeletonSection(
                     .padding(horizontal = 20.dp, vertical = 14.dp)
                     .fillMaxWidth()
                     .height(tileHeight)
-                    .clip(RoundedCornerShape(28.dp))
+                    .clip(RoundedCornerShape(if (expressive) 20.dp else 28.dp))
                     .background(fill),
             )
         } else {
@@ -1373,7 +1626,7 @@ private fun SkeletonSection(
                         Modifier
                             .width(tileWidth)
                             .height(tileHeight)
-                            .clip(if (round) CircleShape else RoundedCornerShape(18.dp))
+                            .clip(if (round) CircleShape else RoundedCornerShape(if (expressive) 20.dp else 18.dp))
                             .background(fill),
                     )
                 }
@@ -1402,36 +1655,75 @@ private fun TrackRow(tracks: List<CatalogTrack>, onPlay: (Int) -> Unit) {
 @Composable
 private fun FeedTile(item: SearchItem, onClick: () -> Unit) {
     dev.lelonio.square.ui.perf.PrefetchPageTint(item.uri, item.title)
+    val expressive = isExpressiveUi()
     PageCard { card ->
-        Column(
-            Modifier
-                .width(152.dp)
-                .then(card)
-                .pressable(onClick),
-        ) {
-            Artwork(
-                url = item.artworkUrl,
-                title = item.title,
-                modifier = Modifier
-                    .size(152.dp)
-                    .softShadow(RoundedCornerShape(20.dp), elevation = 18.dp),
-                corner = 20.dp,
-            )
-            Text(
-                item.title,
-                style = MaterialTheme.typography.titleMedium,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-                modifier = Modifier.arrives("caption").padding(top = 10.dp, start = 2.dp, end = 2.dp),
-            )
-            Text(
-                item.subtitle,
-                style = MaterialTheme.typography.bodySmall,
-                color = InkDim,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-                modifier = Modifier.arrives("caption").padding(start = 2.dp, end = 2.dp),
-            )
+        if (expressive) {
+            val palette = Expressive
+            val cardShape = RoundedCornerShape(20.dp)
+            Column(
+                Modifier
+                    .width(164.dp)
+                    .clip(cardShape)
+                    .background(palette.ambientCardColor())
+                    .border(1.dp, palette.outlineVariant.copy(alpha = 0.45f), cardShape)
+                    .then(card)
+                    .pressable(onClick, shape = cardShape)
+                    .padding(10.dp),
+            ) {
+                Artwork(
+                    url = item.artworkUrl,
+                    title = item.title,
+                    modifier = Modifier.size(144.dp),
+                    corner = 14.dp,
+                )
+                Text(
+                    item.title,
+                    style = MaterialTheme.typography.titleMedium,
+                    color = palette.onSurface,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.arrives("caption").padding(top = 10.dp, start = 2.dp, end = 2.dp),
+                )
+                Text(
+                    item.subtitle,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = palette.onSurfaceVariant,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.arrives("caption").padding(start = 2.dp, end = 2.dp),
+                )
+            }
+        } else {
+            Column(
+                Modifier
+                    .width(152.dp)
+                    .then(card)
+                    .pressable(onClick),
+            ) {
+                Artwork(
+                    url = item.artworkUrl,
+                    title = item.title,
+                    modifier = Modifier
+                        .size(152.dp)
+                        .softShadow(RoundedCornerShape(20.dp), elevation = 18.dp),
+                    corner = 20.dp,
+                )
+                Text(
+                    item.title,
+                    style = MaterialTheme.typography.titleMedium,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.arrives("caption").padding(top = 10.dp, start = 2.dp, end = 2.dp),
+                )
+                Text(
+                    item.subtitle,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = InkDim,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.arrives("caption").padding(start = 2.dp, end = 2.dp),
+                )
+            }
         }
     }
 }
@@ -1455,6 +1747,7 @@ private fun <T> Carousel(
 
 @Composable
 private fun Heading(text: String, strapline: String? = null, top: androidx.compose.ui.unit.Dp = 30.dp) {
+    val expressive = isExpressiveUi()
     Column(Modifier.arrives("heading").padding(start = 24.dp, end = 24.dp, top = top)) {
         // Above the title, smaller and quieter, the way the service writes it:
         // "MIX", "START RADIO FROM A SONG", an artist's name. It is most of
@@ -1463,13 +1756,34 @@ private fun Heading(text: String, strapline: String? = null, top: androidx.compo
             Text(
                 it.uppercase(),
                 style = MaterialTheme.typography.labelMedium,
-                color = InkDim,
+                fontWeight = if (expressive) FontWeight.Bold else null,
+                color = if (expressive) Expressive.primary else InkDim,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
                 modifier = Modifier.padding(bottom = 2.dp),
             )
         }
-        Text(text, style = MaterialTheme.typography.headlineLarge)
+        if (expressive) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                Box(
+                    Modifier
+                        .width(4.dp)
+                        .height(22.dp)
+                        .clip(RoundedCornerShape(50))
+                        .background(Expressive.primary),
+                )
+                Text(
+                    text,
+                    style = MaterialTheme.typography.headlineLarge,
+                    color = Expressive.onSurface,
+                )
+            }
+        } else {
+            Text(text, style = MaterialTheme.typography.headlineLarge)
+        }
     }
 }
 
@@ -1483,6 +1797,7 @@ private fun Heading(text: String, strapline: String? = null, top: androidx.compo
  */
 @Composable
 private fun QuickPicks(tracks: List<CatalogTrack>, onPlay: (Int) -> Unit) {
+    val expressive = isExpressiveUi()
     val columns = tracks.chunked(QUICK_PICK_ROWS)
     // A phone's width at most: wider, in landscape or on a tablet, a column
     // was the whole screen with two lines of text at its edges and nothing
@@ -1499,7 +1814,7 @@ private fun QuickPicks(tracks: List<CatalogTrack>, onPlay: (Int) -> Unit) {
         itemsIndexed(columns, key = { columnIndex, column -> "${column.first().uri}#$columnIndex" }) { columnIndex, column ->
             Column(
                 Modifier.width(width),
-                verticalArrangement = Arrangement.spacedBy(4.dp),
+                verticalArrangement = Arrangement.spacedBy(if (expressive) 8.dp else 4.dp),
             ) {
                 column.forEachIndexed { rowIndex, track ->
                     QuickPickRow(track) {
@@ -1513,34 +1828,76 @@ private fun QuickPicks(tracks: List<CatalogTrack>, onPlay: (Int) -> Unit) {
 
 @Composable
 private fun QuickPickRow(track: CatalogTrack, onClick: () -> Unit) {
-    Row(
-        Modifier
-            .arrives("row")
-            .fillMaxWidth()
-            .clip(RoundedCornerShape(14.dp))
-            .pressable(onClick)
-            .padding(vertical = 6.dp, horizontal = 4.dp),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        Artwork(
-            url = track.artworkUrl,
-            title = track.name,
-            modifier = Modifier.size(52.dp),
-            corner = 10.dp,
-            decodeSize = 52.dp,
-        )
-        Column(Modifier.padding(start = 12.dp)) {
-            Text(
-                track.name,
-                style = MaterialTheme.typography.titleMedium,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis, modifier = Modifier.arrives("caption"))
-            Text(
-                track.artist,
-                style = MaterialTheme.typography.bodySmall,
-                color = InkDim,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis, modifier = Modifier.arrives("caption"))
+    if (isExpressiveUi()) {
+        val palette = Expressive
+        val shape = RoundedCornerShape(20.dp)
+        Row(
+            Modifier
+                .arrives("row")
+                .fillMaxWidth()
+                .clip(shape)
+                .background(palette.ambientCardColor())
+                .border(1.dp, palette.outlineVariant.copy(alpha = 0.45f), shape)
+                .pressable(onClick, shape = shape)
+                .padding(vertical = 8.dp, horizontal = 10.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Artwork(
+                url = track.artworkUrl,
+                title = track.name,
+                modifier = Modifier.size(52.dp),
+                corner = 14.dp,
+                decodeSize = 52.dp,
+            )
+            Column(Modifier.padding(start = 12.dp)) {
+                Text(
+                    track.name,
+                    style = MaterialTheme.typography.titleMedium,
+                    color = palette.onSurface,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.arrives("caption"),
+                )
+                Text(
+                    track.artist,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = palette.onSurfaceVariant,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.arrives("caption"),
+                )
+            }
+        }
+    } else {
+        Row(
+            Modifier
+                .arrives("row")
+                .fillMaxWidth()
+                .clip(RoundedCornerShape(14.dp))
+                .pressable(onClick)
+                .padding(vertical = 6.dp, horizontal = 4.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Artwork(
+                url = track.artworkUrl,
+                title = track.name,
+                modifier = Modifier.size(52.dp),
+                corner = 10.dp,
+                decodeSize = 52.dp,
+            )
+            Column(Modifier.padding(start = 12.dp)) {
+                Text(
+                    track.name,
+                    style = MaterialTheme.typography.titleMedium,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis, modifier = Modifier.arrives("caption"))
+                Text(
+                    track.artist,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = InkDim,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis, modifier = Modifier.arrives("caption"))
+            }
         }
     }
 }

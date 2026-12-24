@@ -18,12 +18,14 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.draw.shadow
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.graphics.GraphicsLayerScope
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.isSpecified
 import androidx.compose.ui.graphics.lerp
@@ -546,6 +548,38 @@ fun Modifier.liquidGlass(
      */
     alwaysClear: Boolean = false,
 ): Modifier {
+    if (dev.lelonio.square.ui.theme.isExpressiveUi()) {
+        val palette = dev.lelonio.square.ui.theme.Expressive
+        val baseColor = when {
+            config.sheet -> palette.surfaceContainerLow.copy(alpha = if (palette.dark) 0.96f else 0.98f)
+            !applyEdgeEffects -> palette.surfaceContainer.copy(alpha = if (palette.dark) 0.86f else 0.92f)
+            else -> palette.surfaceContainerHigh.copy(alpha = if (palette.dark) 0.92f else 0.96f)
+        }
+        val outlineColor = palette.outlineVariant.copy(alpha = if (palette.dark) 0.42f else 0.52f)
+        var mod: Modifier = this
+        if (layerBlock != null) {
+            mod = mod.graphicsLayer(layerBlock)
+        }
+        if (applyEdgeEffects) {
+            mod = mod.shadow(
+                elevation = if (config.sheet) 16.dp else 8.dp,
+                shape = shape,
+                clip = false,
+                ambientColor = Color.Black.copy(alpha = if (palette.dark) 0.32f else 0.10f),
+                spotColor = Color.Black.copy(alpha = if (palette.dark) 0.36f else 0.14f),
+            )
+        }
+        mod = mod
+            .clip(shape)
+            .background(baseColor, shape)
+        if (onDrawTint != null) {
+            mod = mod.drawBehind { onDrawTint() }
+        }
+        if (applyEdgeEffects) {
+            mod = mod.border(0.8.dp, outlineColor, shape)
+        }
+        return mod
+    }
     val eased = easesOnTabs && dev.lelonio.square.ui.components.TabMotion.moving
     // The plain film while the player or a page moves, on a mid-range phone;
     // see FrameRate.glassLite.
