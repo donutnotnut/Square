@@ -202,8 +202,8 @@ class SoloistPlayer(
         onPause = { pauseForFocus() },
         onResume = { resumeAfterFocus() },
         onDuck = { ducked ->
-            output.duck(if (ducked) DUCK_FACTOR else 1f)
-            fileOutput?.duck(if (ducked) DUCK_FACTOR else 1f)
+            output.duck(ducked)
+            fileOutput?.duck(ducked)
         },
         pauseOnLoss = {
             (context.applicationContext as? dev.lelonio.square.SquareApplication)
@@ -262,7 +262,8 @@ class SoloistPlayer(
         // Still at the start of a song not heard yet: the music going out is
         // not its own, and the place held does not run on it.
         val playing = (heldPlay ?: wantPlay) && !awaitingSong()
-        heldPosition = SoloistEngine.Anchor(position, now, if (playing) 1.0 else 0.0)
+        heldPosition = if (positionMs != null) SoloistEngine.Anchor(position, now, if (playing) 1.0 else 0.0, asked = true)
+        else SoloistEngine.Anchor.heardAt(position, if (playing) 1.0 else 0.0)
         heldAt = now
         heldElapsed = android.os.SystemClock.elapsedRealtime()
     }
@@ -356,8 +357,12 @@ class SoloistPlayer(
                 invalidateState()
             },
             rate = { AudioEffects.speed.value },
-            latencyMs = { fileOutput?.bufferedMediaLatencyMs() ?: 0L },
-            onSeek = { fileOutput?.flushForSeek() },
+            ear = fileOutput?.let { out ->
+                object : FileVoice.Ear {
+                    override fun place(uri: String, since: Long) = out.placeIn(uri, since)
+                    override fun last() = out.lastPlace()
+                }
+            },
         ).also { made ->
             FileVoice.current = made
             // While FileVoice owns librespot's player, spirc has no queue of
@@ -839,7 +844,8 @@ class SoloistPlayer(
      * [SoloistAudio.audiblePlayedMs] counts it).
      */
     private var heldSong: String? = null
-    private var heardAtAudio = 0.0
+    private var heldAnchor: SoloistEngine.Anchor? = null
+    private val heardAtAudio: Double get() = heldAnchor?.let { it.audioAtMs - it.positionMs } ?: 0.0
     private var heldSince = 0L
 
     /** Where on the music the song a dissolve leads into begins; see [dissolveHeard]. */
@@ -908,7 +914,7 @@ class SoloistPlayer(
         if (heldSong != null && next.uri == heldSong) {
             // A later word on the song held: its start where that puts it.
             next.anchor?.takeIf { it.speed != 0.0 && next.anchorUri == heldSong }?.let {
-                heardAtAudio = it.audioAtMs - it.positionMs
+                heldAnchor = it
             }
             return
         }
@@ -934,7 +940,7 @@ class SoloistPlayer(
         if (wait < HELD_MIN_MS || wait > HELD_MAX_MS) return
         heldSong = next.uri
         heldSince = android.os.SystemClock.elapsedRealtime()
-        heardAtAudio = start
+        heldAnchor = anchor
         frozen = was
         main.removeCallbacks(thaw)
         main.postDelayed(thaw, (wait / AudioEffects.speed.value.coerceAtLeast(0.1f)).toLong() + 2_000)
@@ -1408,7 +1414,9 @@ class SoloistPlayer(
             local != null -> sentUri != null
             skipping != null -> wantPlay
             inFile -> turns.want && voice?.playing != true
-            else -> state.status == "buffering" || (wantPlay && waiting)
+            // Of the song shown: while the next one loads, the last is still
+            // going, and its lyrics stood still for as long as that took.
+            else -> shown().status == "buffering" || (wantPlay && waiting)
         }
         val position = currentPosition()
         val builder = State.Builder().setAvailableCommands(COMMANDS)
@@ -1713,21 +1721,17 @@ class SoloistPlayer(
     private var pausedHeard: PausedAt? = null
 
     /**
-     * Takes Soloist back to where the music was last heard, before a play.
-     *
-     * Soloist goes on for a moment after the button: its own pause comes
-     * about a second later, and the music made meanwhile, with what the
-     * output still held, is thrown away so the pause does not hold Soloist up
-     * (see SoloistAudio.pauseNow). Played on from its own place, the song came
-     * back a second or so further on than where it had stopped. Only after a
-     * pause long enough for that to have happened: before it the output still
-     * holds the music and carries on from the very sample.
+     * Takes Soloist back to where the music was last heard, before a play,
+     * when the output no longer has what followed: emptied during the pause, it
+     * would go on from where Soloist had got to, a second or so further.
+     * Usually it has it all, and goes on from the very sample.
      */
     private fun backToHeard(): Long? {
         val paused = pausedHeard ?: return null
         pausedHeard = null
         val engine = SoloistEngine.state.value
         if (engine.trackSerial != paused.serial || engine.playing) return null
+        if (output.whole) return null
         if (android.os.SystemClock.elapsedRealtime() - paused.atMs < BACK_TO_HEARD_AFTER_MS) return null
         val soloistAt = engine.anchor?.positionMs ?: return null
         android.util.Log.i("SoloistPlayer", "back to heard: Soloist at $soloistAt ms, heard ${paused.positionMs} ms")
@@ -2252,13 +2256,15 @@ class SoloistPlayer(
         val source = (if (ownList) SoloistEngine.listSource else state.contextUri)
             ?.takeIf { smartable(it) && smartRefusedFor != it }
         val on = shuffleShown()
-        val wantSmart = on && !state.smartShuffle && source != null && local == null
+        val smart = smartShown()
+        val wantSmart = on && !smart && source != null && local == null
         val shuffle = !on || wantSmart
         android.util.Log.i("SoloistPlayer", "shuffle ${if (wantSmart) "smart on $source" else if (shuffle) "on" else "off"}")
-        askedShuffle = (shuffle to wantSmart) to System.currentTimeMillis()
+        val askedAt = System.currentTimeMillis()
+        askedShuffle = (shuffle to wantSmart) to askedAt
         invalidateState()
         SoloistEngine.smartWanted = wantSmart
-        if (!wantSmart && !state.smartShuffle) {
+        if (!wantSmart && !smart && !state.smartShuffle) {
             handleSetShuffleModeEnabled(shuffle)
             return
         }
@@ -2266,7 +2272,11 @@ class SoloistPlayer(
         // for each press of the button, and nothing played again.
         if (!ownList && state.contextUri?.startsWith("spotify:") == true) {
             thread {
-                if (!SoloistEngine.setShuffleMode(shuffle, wantSmart) && wantSmart) refuseSmart(source!!)
+                if (!SoloistEngine.setShuffleMode(shuffle, wantSmart)) {
+                    if (wantSmart) refuseSmart(source!!)
+                } else if (wantSmart) {
+                    confirmSmartOrTurnOff(source!!, askedAt)
+                }
             }
             return
         }
@@ -2325,7 +2335,44 @@ class SoloistPlayer(
             // Before smart shuffle is asked for: the queue stays ahead of any
             // context, and the list's songs would play before the playlist.
             SoloistEngine.dropOwnList()
-            if (!SoloistEngine.setShuffleMode(true, true)) refuseSmart(source!!)
+            if (!SoloistEngine.setShuffleMode(true, true)) {
+                refuseSmart(source!!)
+            } else {
+                confirmSmartOrTurnOff(source!!, askedAt)
+            }
+        }
+    }
+
+    /**
+     * Spotify's Connect endpoint can answer 200 OK while silently ignoring
+     * `context_enhancement: RECOMMENDATION` (for example on Spotify-generated
+     * playlists or while paused behind a downloaded file). If Soloist does not
+     * confirm smart shuffle shortly after accepting it, mark the context as
+     * refusing smart shuffle and turn shuffle off so the button never traps
+     * the listener in shuffle mode.
+     */
+    private fun confirmSmartOrTurnOff(source: String, askedAt: Long) {
+        val deadline = System.currentTimeMillis() + SMART_CONFIRM_MS
+        var probed = false
+        while (System.currentTimeMillis() < deadline) {
+            if (released) return
+            if (SoloistEngine.state.value.smartShuffle) return
+            if (askedShuffle?.second != askedAt) return
+            if (!probed && deadline - System.currentTimeMillis() <= SMART_CONFIRM_MS - 600L) {
+                probed = true
+                SoloistEngine.askState()
+            }
+            Thread.sleep(150)
+        }
+        if (released || SoloistEngine.state.value.smartShuffle || askedShuffle?.second != askedAt) return
+        android.util.Log.i("SoloistPlayer", "smart shuffle had no effect on $source; turning shuffle off")
+        smartRefusedFor = source
+        SoloistEngine.smartWanted = false
+        SoloistEngine.setShuffleMode(false, false)
+        main.post {
+            if (released || askedShuffle?.second != askedAt) return@post
+            askedShuffle = (false to false) to System.currentTimeMillis()
+            invalidateState()
         }
     }
 
@@ -2335,6 +2382,7 @@ class SoloistPlayer(
      * playlist, which turns shuffle off, and the button showed plain play a
      * moment before it showed smart shuffle.
      */
+    @Volatile
     private var askedShuffle: Pair<Pair<Boolean, Boolean>, Long>? = null
 
     private fun askedMode(): Pair<Boolean, Boolean>? {
@@ -2403,9 +2451,10 @@ class SoloistPlayer(
     /** The context smart shuffle was last refused for; see [cycleShuffle]. */
     @Volatile private var smartRefusedFor: String? = null
 
-    /** Contexts Spotify mixes recommendations into: the listener's playlists and Liked Songs. */
+    /** Contexts Spotify mixes recommendations into: the listener's own playlists and Liked Songs. */
     private fun smartable(uri: String) =
-        uri.startsWith("spotify:playlist:") || uri.endsWith(":collection") || uri.startsWith("spotify:collection")
+        (uri.startsWith("spotify:playlist:") && !uri.startsWith("spotify:playlist:37i9dQZF1")) ||
+            uri.endsWith(":collection") || uri.startsWith("spotify:collection")
 
     /**
      * Refused for this context (Spotify's own playlists, the Daily Mixes
@@ -2414,7 +2463,10 @@ class SoloistPlayer(
      */
     private fun refuseSmart(uri: String) {
         smartRefusedFor = uri
+        SoloistEngine.smartWanted = false
         main.post {
+            askedShuffle = null
+            invalidateState()
             android.widget.Toast.makeText(context, dev.lelonio.square.R.string.smart_shuffle_unavailable, android.widget.Toast.LENGTH_LONG).show()
         }
     }
@@ -2528,7 +2580,7 @@ class SoloistPlayer(
             dev.lelonio.square.nativecore.NativeBridge.setKeepSounding(false)
         }
         focus.release()
-        output.duck(1f)
+        output.duck(false)
         dev.lelonio.square.playback.Mixes.soloistMixing(false)
         main.removeCallbacksAndMessages(null)
         // The pause handleStop put off still comes, released or not, if
@@ -2931,8 +2983,6 @@ class SoloistPlayer(
 
         /** How long after a play Soloist may still name the song it had. */
         private const val OLD_SONG_MS = 3_000L
-        /** How far the music steps back under a voice note or a prompt. */
-        private const val DUCK_FACTOR = 0.3f
 
         /** Whether the account's playback has been looked at since the app started. */
         @Volatile
@@ -3031,6 +3081,9 @@ class SoloistPlayer(
 
         /** How long the shuffle mode asked for is shown before Soloist says it; see [askedShuffle]. */
         private const val ASKED_SHOWN_MS = 8_000L
+
+        /** How long to wait for Soloist to confirm smart shuffle before treating it as ignored. */
+        private const val SMART_CONFIRM_MS = 2_500L
 
         /** How far from the skip's point the end is looked for fifty times a second; see [crossfade]. */
         private const val CROSSFADE_CLOSE_MS = 2_000L

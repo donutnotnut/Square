@@ -28,7 +28,6 @@ class AudioOutput {
     private var auxAttached = false
 
     private var writtenFrames = 0L
-    private var inFlightMediaUs = 0L
     private var lastPlaybackHead = 0L
     private var playbackHeadWraps = 0L
 
@@ -116,17 +115,39 @@ class AudioOutput {
     }
 
     /**
-     * Lowers the output under another app's sound, or brings it back; the
-     * reverb's room goes down with it. For a player with no engine volume of
-     * its own to lower (Soloist), see AudioFocusController.
+     * Steps back under another app's sound, or comes back from it, the way the
+     * system does it for a player that leaves it to it: to a fifth, over half
+     * a second, and back as gently. The reverb's room goes with the music,
+     * which is why it is done here at all; see AudioFocusController.
      */
-    fun duck(factor: Float) {
-        val wanted = factor.coerceIn(0f, 1f)
-        if (wanted == duckFactor) return
-        duckFactor = wanted
-        duckReverb(wanted)
-        val output = synchronized(this) { track?.takeIf { it.state == AudioTrack.STATE_INITIALIZED } } ?: return
-        runCatching { output.setVolume(currentGain * wanted) }
+    fun duck(ducked: Boolean) {
+        val target = if (ducked) DUCKED else 1f
+        val generation = duckGeneration.incrementAndGet()
+        if (target == duckFactor) return
+        ducker.execute {
+            val start = duckFactor
+            val steps = (DUCK_MS / FADE_STEP_MS).toInt()
+            for (step in 1..steps) {
+                if (duckGeneration.get() != generation) return@execute
+                // With nothing playing there is no one to be gentle with.
+                val heard = !held && track?.playState == AudioTrack.PLAYSTATE_PLAYING
+                val factor = if (heard) start + (target - start) * step / steps else target
+                synchronized(this) {
+                    duckFactor = factor
+                    track?.runCatching {
+                        setVolume(currentGain * factor)
+                        if (auxAttached) setAuxEffectSendLevel(ReverbTuning.sendLevel(reverbAmount) * factor)
+                    }
+                }
+                if (factor == target) return@execute
+                Thread.sleep(FADE_STEP_MS)
+            }
+        }
+    }
+
+    private val duckGeneration = java.util.concurrent.atomic.AtomicLong(0)
+    private val ducker = java.util.concurrent.Executors.newSingleThreadExecutor { work ->
+        Thread(work, "duck").apply { isDaemon = true }
     }
 
     /**
@@ -225,39 +246,12 @@ class AudioOutput {
      * be in. So the effect is only alive while this player is actually playing.
      */
     /**
-     * How far the room is held down while something else is talking.
-     *
-     * 1 at rest. The reverb is an auxiliary effect on the output mix and its
-     * send does not pass through the track's volume — which is the whole reason
-     * it can be attached at all — so a duck that quietens the music leaves the
-     * room at full level, and a song ducked under a voice note comes back as
-     * mostly reverb. See [duckReverb].
-     */
-    private var reverbDuck = 1f
-
-    /**
      * Whether the room is inside this track's session rather than on the mix.
      *
      * A session effect needs no send level and no attachment: it is part of the
      * track. See [applyReverb] for why that is worth preferring.
      */
     private var reverbOnSession = false
-
-    /**
-     * Holds the room down by the same amount as everything else.
-     *
-     * Called from the player's own ducking, since that is where the decision is
-     * made; the level is re-applied rather than remembered separately, so the
-     * listener moving the reverb slider mid-duck still lands in the right place.
-     */
-    fun duckReverb(factor: Float) {
-        synchronized(this) {
-            val wanted = factor.coerceIn(0f, 1f)
-            if (wanted == reverbDuck) return
-            reverbDuck = wanted
-            if (reverbAmount > 0f) applyReverb()
-        }
-    }
 
     private fun applyReverb() {
         val output = track
@@ -283,7 +277,7 @@ class AudioOutput {
         // volume whatever the volume keys said, muted included (OnePlus,
         // Android 17). The ducking that the session was for is now the app's
         // own (AudioFocusController asks to be told rather than ducked), and
-        // [duckReverb] takes the room down with it.
+        // [duck] takes the room down with it.
         val effect = reverb ?: run {
             runCatching {
                 // Priority 0: no reason to outbid anything else on the mix.
@@ -305,7 +299,7 @@ class AudioOutput {
             // has to be sent to.
             if (!reverbOnSession) {
                 if (!auxAttached) auxAttached = output.attachAuxEffect(effect.id) == AudioTrack.SUCCESS
-                output.setAuxEffectSendLevel(ReverbTuning.sendLevel(amount) * reverbDuck)
+                output.setAuxEffectSendLevel(ReverbTuning.sendLevel(amount) * duckFactor)
             }
             if (fresh) android.util.Log.i(TAG, "reverb on at $amount, id ${effect.id}")
         }.onFailure { android.util.Log.w(TAG, "reverb not applied: ${it.message}") }
@@ -329,6 +323,7 @@ class AudioOutput {
             }
             applyReverb()
             fadeExecutor.execute { ramp(output, 1f, riseMs(), generation) }
+            goOn(output)
         }
     }
 
@@ -363,6 +358,22 @@ class AudioOutput {
     }
 
     /**
+     * Called by the sink instead of [stop] when the engine pauses: the track
+     * stopped where it is and nothing thrown away, so that the play goes on
+     * from the very sample. Emptied at every pause, the half second it holds
+     * was lost, and the song came back that much further on.
+     */
+    @Suppress("unused")
+    fun hold() {
+        synchronized(this) {
+            playing = false
+            stoppedHeld = true
+            track?.runCatching { if (playState == AudioTrack.PLAYSTATE_PLAYING) pause() }
+            suspendReverb()
+        }
+    }
+
+    /**
      * Takes the reverb off the output mix until playback resumes.
      *
      * Not merely muted: the effect is disabled, because an enabled reverb on the
@@ -381,6 +392,7 @@ class AudioOutput {
     fun setPlaybackActive(active: Boolean) {
         synchronized(this) {
             val resumed = active && held
+            if (!active && !held) whole = track != null
             held = !active
             val output = track?.takeIf { it.state == AudioTrack.STATE_INITIALIZED }
             if (resumed) {
@@ -394,6 +406,7 @@ class AudioOutput {
                 if (!active && playState == AudioTrack.PLAYSTATE_PLAYING) pause()
             }
             if (active) applyReverb() else suspendReverb()
+            if (resumed && output != null) goOn(output)
         }
     }
 
@@ -543,61 +556,179 @@ class AudioOutput {
         }
     }
 
-    fun bufferedLatencyMs(): Long = synchronized(this) {
-        val output = track ?: return@synchronized 0L
-        if (output.playState != AudioTrack.PLAYSTATE_PLAYING || configuredSampleRate <= 0) {
-            return@synchronized 0L
+    // ------------------------------------------------------ what is heard
+
+    /** What of the music given here has been heard; see HeardClock. */
+    private val clock = dev.lelonio.square.playback.core.HeardClock()
+    private var speaker = dev.lelonio.square.playback.core.Speaker(44_100)
+
+    /** Music given to this output, ever, in ms: a clock the music heard follows. */
+    fun musicMs(): Double = clock.taken()
+
+    /** How much of it has come out of the speaker, or of the headphones. */
+    fun heardMs(): Double = clock.heard(heardFrames())
+
+    /** Music given and not heard yet. */
+    fun bufferedMediaLatencyMs(): Long = (musicMs() - heardMs()).toLong().coerceAtLeast(0)
+
+    /**
+     * The next music is [uri]'s, from [positionMs] in it: said by the engine
+     * when it begins, runs into a song or [seeked] in the one playing. What
+     * was still to be heard is not, after a seek, nor is what a pause kept of
+     * another place.
+     */
+    @Suppress("unused")
+    fun place(uri: String, positionMs: Double, seeked: Boolean) {
+        synchronized(this) {
+            val output = track
+            if (output != null && (seeked || kept.isNotEmpty() || stoppedHeld)) flushBuffered(output, resume = !held)
         }
+        clock.at(uri, positionMs)
+    }
+
+    /** Where in [uri] the music heard is, by what was said since [since]; see HeardClock.placeIn. */
+    fun placeIn(uri: String, since: Long = 0): Long? = clock.placeIn(uri, heardFrames(), since)
+
+    fun lastPlace(): Long = clock.lastPlace()
+
+    private fun missed(sizeInBytes: Int, sampleRate: Int, channels: Int, sampleBytes: Int) =
+        clock.missed(sizeInBytes * 1_000.0 / (sampleRate.toLong() * channels * sampleBytes).coerceAtLeast(1))
+
+    private fun heardFrames(): Long = synchronized(this) {
+        val output = track ?: return@synchronized 0L
+        val now = android.os.SystemClock.elapsedRealtime()
         val head = output.playbackHeadPosition.toLong() and 0xFFFFFFFFL
         if (lastPlaybackHead - head > 0x80000000L) playbackHeadWraps++
         lastPlaybackHead = head
-        val playedFrames = (playbackHeadWraps shl 32) + head
-        ((writtenFrames - playedFrames).coerceAtLeast(0L) * 1000L / configuredSampleRate)
-            .coerceAtMost(1500L)
+        val off = (playbackHeadWraps shl 32) + head
+        val playing = !held && output.playState == AudioTrack.PLAYSTATE_PLAYING
+        // What the phone says of a track just started is of before it stopped.
+        if (playing && !wasPlaying) delayMeasuredAt = now
+        wasPlaying = playing
+        if (playing) measureDelay(output, off, now)
+        speaker.heard(off, deviceDelayMs, playing)
+    }
+
+    private val stamp = android.media.AudioTimestamp()
+    private var delayMeasuredAt = 0L
+    private var delaySaid = 0L
+    private var wasPlaying = false
+    private var dryTimes = 0
+
+    /**
+     * How long after a frame leaves the track it is heard, as the phone's
+     * audio says it: the mixer, and wireless headphones most of all. Looked at
+     * every so often and followed slowly, each look being a little off;
+     * nothing where the phone does not say, as before.
+     */
+    private fun measureDelay(output: AudioTrack, off: Long, now: Long) {
+        val every = if (deviceDelayMs == 0L) DELAY_FIRST_MS else DELAY_EVERY_MS
+        if (now - delayMeasuredAt < every || configuredSampleRate <= 0) return
+        delayMeasuredAt = now
+        // Heard as a crackle or a hole, and told of by nothing else.
+        val dry = output.underrunCount
+        if (dry > dryTimes) android.util.Log.w(TAG, "the track ran dry ${dry - dryTimes} times, $writtenFrames frames in")
+        dryTimes = dry
+        // Waiting for music, it has nothing on its way to go by.
+        if (off >= writtenFrames) return
+        if (!runCatching { output.getTimestamp(stamp) }.getOrDefault(false) || stamp.framePosition <= 0) return
+        val since = (System.nanoTime() - stamp.nanoTime) / 1_000_000L
+        if (since !in 0..DELAY_STALE_MS) return
+        val delay = (off - stamp.framePosition) * 1000 / configuredSampleRate - since
+        if (delay !in 0..DELAY_MAX_MS) return
+        val known = deviceDelayMs
+        deviceDelayMs = if (known == 0L || kotlin.math.abs(delay - known) > 80) delay else known + (delay - known) / 4
+        if (kotlin.math.abs(deviceDelayMs - delaySaid) > 40) {
+            delaySaid = deviceDelayMs
+            android.util.Log.i(TAG, "heard $deviceDelayMs ms after leaving the track")
+        }
+    }
+
+    /** What the effects have taken and not given back yet, in ms of music. */
+    private fun behindMs(): Double {
+        val rate = configuredSampleRate.takeIf { it > 0 } ?: return 0.0
+        val stretched = if (stretching) stretcher?.latencyFrames() ?: 0.0 else 0.0
+        return ((stems?.latencyFrames() ?: 0L) + stretched) * 1000.0 / rate
+    }
+
+    /** Whether the last piece went through the stretcher. */
+    @Volatile
+    private var stretching = false
+
+    /** Sound a pause came in the middle of, or that came during it, up to [upTo] in the music. */
+    private class Kept(val sound: ByteBuffer, val upTo: Double)
+
+    private val kept = ArrayDeque<Kept>()
+    private var keptBytes = 0
+
+    /** Stopped by [hold], and nothing written since: what the track holds is to be gone on with. */
+    private var stoppedHeld = false
+
+    /**
+     * Whether a play now goes on from the very sample the last pause stopped
+     * at: false once anything of what was still to be heard has been dropped.
+     */
+    @Volatile
+    var whole = false
+        private set
+
+    /** One piece at a time to the track, whoever writes it. */
+    private val writing = Any()
+    private val keeper = java.util.concurrent.Executors.newSingleThreadExecutor { work ->
+        Thread(work, "kept-audio").apply { isDaemon = true }
     }
 
     /**
-     * Media milliseconds currently queued in [AudioTrack] ahead of the speaker.
-     *
-     * In light-effects mode, [AudioTrack] itself applies [speed], so the queued
-     * source frames already represent media time. In Bungee mode, queued frames
-     * are stretched real-time output frames, so scaling by [speed] converts them
-     * back to media milliseconds.
+     * Playing again: what the pause kept follows what the track holds, without
+     * waiting for the engine's next piece, a second or more away.
      */
-    fun bufferedMediaLatencyMs(): Long = synchronized(this) {
-        val rawMs = bufferedLatencyMs()
-        val trackMs = if (rawMs <= 0L || lightEffects) rawMs else (rawMs * speed).toLong().coerceIn(0L, 1500L)
-        // The separator's hold, before the stretcher: media time already.
-        val held = stems?.latencyFrames() ?: 0L
-        trackMs + if (configuredSampleRate > 0) held * 1000L / configuredSampleRate else 0L
+    private fun goOn(output: AudioTrack) {
+        if (kept.isEmpty()) return
+        val generation = bufferGeneration
+        val bytesPerFrame = configuredChannels * bytesPerSample(configuredEncoding)
+        keeper.execute { synchronized(writing) { writeKept(output, bytesPerFrame, generation) } }
     }
 
-    /**
-     * Audible speaker position in ms for a caller whose [committedPlayedUs] is
-     * updated after each blocking write returns: includes [inFlightMediaUs]
-     * written so far in the current packet under the same lock as [writtenFrames],
-     * eliminating the per-packet backward/forward sawtooth in [SoloistAudio].
-     */
-    fun audiblePlayedMs(committedPlayedUs: Long): Double = synchronized(this) {
-        val writtenMs = (committedPlayedUs + inFlightMediaUs) / 1000.0
-        (writtenMs - bufferedMediaLatencyMs()).coerceAtLeast(0.0)
+    /** What a pause kept, to the track; false when it did not all go. */
+    private fun writeKept(output: AudioTrack, bytesPerFrame: Int, generation: Long): Boolean {
+        while (true) {
+            val next = synchronized(this) {
+                if (generation != bufferGeneration || held) return false
+                kept.firstOrNull()
+            } ?: return true
+            if (!writeOut(output, next.sound, next.upTo, bytesPerFrame, generation)) return false
+            synchronized(this) {
+                if (generation != bufferGeneration) return false
+                kept.removeFirst()
+                keptBytes -= next.sound.limit()
+            }
+        }
     }
 
-    /** Atomically retires [inFlightMediaUs] as the caller commits [addPlayedUs]. */
-    fun commitWritten(addPlayedUs: () -> Unit) = synchronized(this) {
-        inFlightMediaUs = 0L
-        addPlayedUs()
-    }
-
-    fun clearInFlight() = synchronized(this) {
-        inFlightMediaUs = 0L
+    private fun keep(sound: ByteBuffer, upTo: Double, bytesPerFrame: Int) {
+        if (!sound.hasRemaining()) return
+        // More than an engine makes before its own pause: it is not pausing.
+        if (keptBytes + sound.remaining() > KEPT_MAX_S * configuredSampleRate * bytesPerFrame) {
+            whole = false
+            return
+        }
+        val copy = ByteBuffer.allocateDirect(sound.remaining()).order(sound.order())
+        copy.put(sound)
+        copy.flip()
+        kept.addLast(Kept(copy, upTo))
+        keptBytes += copy.limit()
     }
 
     // The next writer resets the stretcher before processing this generation.
     private fun resetBufferedPosition() {
+        clock.emptied()
+        speaker.emptied()
+        kept.clear()
+        keptBytes = 0
+        stoppedHeld = false
+        whole = false
         bufferGeneration++
         writtenFrames = 0L
-        inFlightMediaUs = 0L
         lastPlaybackHead = 0L
         playbackHeadWraps = 0L
     }
@@ -661,22 +792,12 @@ class AudioOutput {
      * @param sizeInBytes bytes to consume from [data]
      */
     @Suppress("unused")
-    /** Microseconds of music taken in, ever (16-bit and float alike): see [takenMs]. */
-    private val takenUs = java.util.concurrent.atomic.AtomicLong(0)
-
-    /**
-     * How much of the song has been handed to this output, in milliseconds:
-     * a clock that runs at the tempo the music is really played at.
-     */
-    fun takenMs(): Double = takenUs.get() / 1000.0
-
     fun write(data: ByteBuffer, sizeInBytes: Int, sampleRate: Int, channels: Int) {
         // Returning rather than blocking: the sink is being told this audio is
         // unwanted, and holding the decoder here would only delay the load that
         // closed the gate in the first place.
-        if (discarding) return
+        if (discarding) return missed(sizeInBytes, sampleRate, channels, 2)
         if (!floatIn) {
-            takenUs.addAndGet(sizeInBytes * 1_000_000L / (sampleRate.toLong() * channels * 2).coerceAtLeast(1))
             AudioLevel.ofShorts(data.duplicate().order(java.nio.ByteOrder.LITTLE_ENDIAN).asShortBuffer(), sizeInBytes / 2)
         }
         // 16-bit through the effects: not what a DAC opened bit-perfect is for.
@@ -684,6 +805,7 @@ class AudioOutput {
 
         val (output, generation) = synchronized(this) {
             val output = ensureTrack(sampleRate, channels) ?: return
+            clock.took(sizeInBytes * 1_000.0 / (sampleRate.toLong() * channels * 2).coerceAtLeast(1))
             output to bufferGeneration
         }
         if (voice) leaveVoice()
@@ -700,11 +822,6 @@ class AudioOutput {
             if (stemsIn.size < frames * 2) stemsIn = ShortArray(frames * 2)
             data.duplicate().order(java.nio.ByteOrder.LITTLE_ENDIAN).asShortBuffer().get(stemsIn, 0, frames * 2)
             separator.push(stemsIn, frames)
-            synchronized(this) {
-                if (generation == bufferGeneration && sampleRate > 0) {
-                    inFlightMediaUs += frames * 1_000_000L / sampleRate
-                }
-            }
             // As much out as came in, and more only to come back down to the
             // separator's target lag: written all at once, a block ready would
             // hold this thread at the track for two seconds, the separator
@@ -778,7 +895,7 @@ class AudioOutput {
             stemsBytes.clear()
             stemsBytes.asShortBuffer().put(stemsOut, 0, frames * 2)
             stemsBytes.limit(frames * 4)
-            afterVocals(output, stemsBytes, frames * 4, sampleRate, channels, generation, trackInFlight = false)
+            afterVocals(output, stemsBytes, frames * 4, sampleRate, channels, generation)
         }
     }
 
@@ -796,7 +913,6 @@ class AudioOutput {
         sampleRate: Int,
         channels: Int,
         generation: Long,
-        trackInFlight: Boolean = true,
     ) {
         val currentSpeed = speed
         val currentPitch = pitch
@@ -804,10 +920,11 @@ class AudioOutput {
 
         // The platform does it below this app when the light path is chosen, so
         // the packets go out untouched and the rate is set on the track itself.
+        stretching = false
         if (lightEffects) {
             synchronized(this) { applyPlatformRate() }
             equalizer.apply(data, sizeInBytes, channels, sampleRate)
-            writeAll(output, data, sizeInBytes, generation, trackInFlight)
+            writeAll(output, data, sizeInBytes, generation)
             return
         }
 
@@ -829,17 +946,18 @@ class AudioOutput {
         }
 
         if (stretched != null) {
+            stretching = true
             val size = stretched.remaining()
             // After the stretch, as in the other players' chain; see
             // EqualizerAudioProcessor. Its own view of the buffer, so the
             // equaliser's reads leave the position the write starts from.
             equalizer.apply(stretched.duplicate(), size, channels, sampleRate)
-            writeAll(output, stretched, size, generation, trackInFlight)
+            writeAll(output, stretched, size, generation)
             return
         }
 
         equalizer.apply(data, sizeInBytes, channels, sampleRate)
-        writeAll(output, data, sizeInBytes, generation, trackInFlight)
+        writeAll(output, data, sizeInBytes, generation)
     }
 
     /** Nothing the listener set changes the sound: no curve, no karaoke, no stretch, no room. */
@@ -869,8 +987,7 @@ class AudioOutput {
     private var floatIn = false
 
     fun writeFloat(data: ByteBuffer, sizeInBytes: Int, sampleRate: Int, channels: Int) {
-        if (discarding) return
-        takenUs.addAndGet(sizeInBytes * 1_000_000L / (sampleRate.toLong() * channels * 4).coerceAtLeast(1))
+        if (discarding) return missed(sizeInBytes, sampleRate, channels, 4)
         val samples = sizeInBytes / 4
         // A view of its own: the caller's buffer keeps the byte order it had.
         val floats = data.duplicate().order(java.nio.ByteOrder.LITTLE_ENDIAN).asFloatBuffer()
@@ -902,9 +1019,11 @@ class AudioOutput {
             return
         }
 
+        stretching = false
         val encoding = HiFi.encodingFor(sampleRate, channels)
         val (output, generation) = synchronized(this) {
             val output = ensureTrack(sampleRate, channels, encoding) ?: return
+            clock.took(sizeInBytes * 1_000.0 / (sampleRate.toLong() * channels * 4).coerceAtLeast(1))
             output to bufferGeneration
         }
         if (voice) leaveVoice()
@@ -991,6 +1110,8 @@ class AudioOutput {
         }
         if (!voice) enterVoice(output)
         dev.lelonio.square.backend.spotify.SpotifyDj.hear(data, sizeInBytes)
+        stretching = false
+        clock.took(sizeInBytes * 1_000.0 / (sampleRate.toLong() * channels * 2).coerceAtLeast(1))
         // The one thing the voice does go through: the curve is about the
         // headphones, not the music, and a voice on them needs it as much.
         equalizer.apply(data, sizeInBytes, channels, sampleRate)
@@ -1037,34 +1158,52 @@ class AudioOutput {
     private var platformSpeed = 1f
     private var platformPitch = 1f
 
-    private fun writeAll(
-        output: AudioTrack,
-        buffer: ByteBuffer,
-        sizeInBytes: Int,
-        generation: Long,
-        trackInFlight: Boolean = true,
-    ) {
-        val bytesPerFrame = synchronized(this) {
+    /**
+     * [sizeInBytes] of [buffer] to the track, after what a pause kept.
+     *
+     * Paused, a track takes what it has room for and no more: the rest is kept
+     * for the play. It was thrown away, and with the track's own buffer
+     * emptied too the song came back a second or so further on than where it
+     * had stopped.
+     */
+    private fun writeAll(output: AudioTrack, buffer: ByteBuffer, sizeInBytes: Int, generation: Long) {
+        val piece = buffer.duplicate().order(buffer.order())
+        piece.limit((piece.position() + sizeInBytes).coerceAtMost(piece.capacity()))
+        val bytesPerFrame: Int
+        val upTo: Double
+        synchronized(this) {
             if (output !== track || generation != bufferGeneration || discarding) return
-            configuredChannels * bytesPerSample(configuredEncoding)
+            bytesPerFrame = configuredChannels * bytesPerSample(configuredEncoding)
+            upTo = clock.taken() - behindMs()
+            stoppedHeld = false
         }
-        var written = 0
-        while (written < sizeInBytes && generation == bufferGeneration && !discarding) {
-            val result = runCatching {
-                output.write(buffer, sizeInBytes - written, AudioTrack.WRITE_BLOCKING)
-            }.getOrDefault(-1)
-            if (result <= 0) return
-            synchronized(this) {
-                if (generation != bufferGeneration) return
-                val delta = (written + result) / bytesPerFrame - written / bytesPerFrame
-                writtenFrames += delta
-                if (trackInFlight && delta > 0L && configuredSampleRate > 0) {
-                    val rawUs = delta * 1_000_000L / configuredSampleRate
-                    inFlightMediaUs += if (lightEffects || speed == 1f) rawUs else (rawUs * speed).toLong()
-                }
+        synchronized(writing) {
+            val went = writeKept(output, bytesPerFrame, generation) && writeOut(output, piece, upTo, bytesPerFrame, generation)
+            if (went) return
+            synchronized(this) { if (generation == bufferGeneration && held) keep(piece, upTo, bytesPerFrame) }
+        }
+    }
+
+    /** [sound] to the track; false when it did not all go. */
+    private fun writeOut(output: AudioTrack, sound: ByteBuffer, upTo: Double, bytesPerFrame: Int, generation: Long): Boolean {
+        while (sound.hasRemaining()) {
+            if (generation != bufferGeneration || discarding) return false
+            val result = runCatching { output.write(sound, sound.remaining(), AudioTrack.WRITE_BLOCKING) }.getOrDefault(-1)
+            if (result < 0 || (result == 0 && held)) return false
+            // Paused and played again in between: it takes the rest in a moment.
+            if (result == 0) {
+                if (output.playState != AudioTrack.PLAYSTATE_PLAYING) return false
+                Thread.sleep(2)
+                continue
             }
-            written += result
+            synchronized(this) {
+                if (generation != bufferGeneration) return false
+                writtenFrames += result / bytesPerFrame
+                val left = sound.remaining() / bytesPerFrame * 1000.0 / configuredSampleRate.coerceAtLeast(1)
+                clock.wrote(writtenFrames, upTo - left * if (lightEffects) 1f else speed)
+            }
         }
+        return true
     }
 
     private fun resetStretcher() {
@@ -1108,7 +1247,6 @@ class AudioOutput {
             discarding = false
             currentGain = 1f
             duckFactor = 1f
-            reverbDuck = 1f
             suspendReverb()
             HiFi.release()
             resetBufferedPosition()
@@ -1217,6 +1355,8 @@ class AudioOutput {
             fadeExecutor.execute { ramp(created, 1f, riseMs(), generation) }
         }
         track = created
+        speaker = dev.lelonio.square.playback.core.Speaker(sampleRate)
+        dryTimes = 0
         configuredSampleRate = sampleRate
         configuredChannels = channels
         configuredEncoding = encoding
@@ -1230,7 +1370,27 @@ class AudioOutput {
         return created
     }
 
-    private companion object {
+    companion object {
+        /**
+         * How long after leaving the track the sound is heard now, as the
+         * phone says it. Counted in the time on screen; see measureDelay.
+         */
+        @Volatile
+        var deviceDelayMs = 0L
+            private set
+
+        /** Android's own ducking; see PlaybackActivityMonitor's DUCK_VSHAPE. */
+        private const val DUCKED = 0.2f
+        private const val DUCK_MS = 500L
+
+        private const val DELAY_FIRST_MS = 300L
+        private const val DELAY_EVERY_MS = 1_000L
+        private const val DELAY_STALE_MS = 2_000L
+        private const val DELAY_MAX_MS = 1_000L
+
+        /** The most a pause keeps of what an engine goes on making. */
+        private const val KEPT_MAX_S = 8
+
         /** Where the limiter holds the music: half a decibel under full scale. */
         const val LIMIT = 0.944f
 

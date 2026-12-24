@@ -360,6 +360,8 @@ fun LyricsView(
     syncMode: LyricsSyncMode = LyricsSyncMode.SYLLABLE,
     multiActiveLines: Boolean = true,
     backdrop: Backdrop? = null,
+    /** Where the song is heard to be at this very moment, when that is known. */
+    live: () -> Long? = { null },
     /** A line held down, to be sent as a picture; see LyricCard. */
     onShareLine: ((String) -> Unit)? = null,
     onSeek: (Long) -> Unit,
@@ -380,7 +382,7 @@ fun LyricsView(
     }
 
     val playbackSpeed by dev.lelonio.square.playback.AudioEffects.speed.collectAsStateWithLifecycle()
-    val smoothProgressState = rememberSmoothPosition(positionMs, isPlaying, lyrics, playbackSpeed)
+    val smoothProgressState = rememberSmoothPosition(positionMs, isPlaying, lyrics, playbackSpeed, live)
 
     val activeLyricIndexState = remember(lyrics, lines, smoothProgressState) {
         derivedStateOf {
@@ -627,59 +629,41 @@ fun LyricsView(
 private const val MAX_EXTRAPOLATION_MS = 650L
 
 /**
- * 60Hz+ monotonic playback position interpolator combining Lyricofy's seek-snap
- * logic (>400ms immediate snap) with Square's playback-speed scaling.
+ * The position the words follow, frame by frame: what is heard ([live], for
+ * music of this phone's own), and otherwise [source], read a few times a
+ * second and gone on from by the clock. See [Glide].
  */
 @Composable
-private fun rememberSmoothPosition(
+internal fun rememberSmoothPosition(
     source: State<Long>,
     isPlaying: Boolean,
     lyrics: Lyrics,
     speed: Float = 1f,
+    live: () -> Long? = { null },
 ): State<Long> {
-    val latestReported = remember(source, lyrics) { mutableLongStateOf(source.value) }
-    val latestReportedAt = remember(source, lyrics) { mutableLongStateOf(SystemClock.elapsedRealtime()) }
     val smoothed = remember(source, lyrics) { mutableLongStateOf(source.value) }
+    val heard by androidx.compose.runtime.rememberUpdatedState(live)
 
-    LaunchedEffect(source, lyrics, latestReported, latestReportedAt, smoothed) {
-        snapshotFlow { source.value }.collect { reported ->
-            latestReported.longValue = reported
-            latestReportedAt.longValue = SystemClock.elapsedRealtime()
-            if (!isPlaying || abs(reported - smoothed.longValue) > 600L) {
-                smoothed.longValue = reported
-            }
-        }
-    }
-
-    LaunchedEffect(isPlaying, lyrics, speed, latestReported, latestReportedAt, smoothed) {
+    LaunchedEffect(source, isPlaying, lyrics, speed) {
         if (!isPlaying) {
-            smoothed.longValue = latestReported.longValue
+            snapshotFlow { source.value }.collect { smoothed.longValue = it }
             return@LaunchedEffect
         }
-
         val rate = speed.takeIf { it > 0f } ?: 1f
-        var current = latestReported.longValue.toDouble()
-        smoothed.longValue = latestReported.longValue
-        var lastNanos = 0L
-
+        val glide = Glide()
+        var told = source.value
+        var toldAt = SystemClock.elapsedRealtime()
         while (true) {
-            withFrameNanos { nanos ->
-                val dt = if (lastNanos == 0L) 0.0 else ((nanos - lastNanos) / 1_000_000_000.0).coerceAtMost(0.05)
-                lastNanos = nanos
-                val nowMs = SystemClock.elapsedRealtime()
-                val elapsed = (nowMs - latestReportedAt.longValue).coerceIn(0L, MAX_EXTRAPOLATION_MS)
-                val target = latestReported.longValue.toDouble() + elapsed * rate
-                val err = target - current
-                current = when {
-                    abs(err) > 600.0 -> target
-                    else -> {
-                        val step = dt * 1000.0 * rate + err * (dt * 6.0).coerceAtMost(1.0)
-                        // Never jitter backwards on minor poll noise; gently hold if slightly ahead.
-                        current + step.coerceAtLeast(0.0)
-                    }
+            withFrameNanos { frame ->
+                if (source.value != told) {
+                    told = source.value
+                    toldAt = SystemClock.elapsedRealtime()
                 }
-                val rounded = current.toLong().coerceAtLeast(0L)
-                if (rounded != smoothed.longValue) smoothed.longValue = rounded
+                val at = heard() ?: run {
+                    val since = (SystemClock.elapsedRealtime() - toldAt).coerceAtMost(MAX_EXTRAPOLATION_MS)
+                    told + (since * rate).toLong()
+                }
+                smoothed.longValue = glide.next(at, frame / 1_000_000.0, rate)
             }
         }
     }

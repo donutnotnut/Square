@@ -3153,24 +3153,46 @@ private fun ExpressiveControls(
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.SpaceEvenly,
     ) {
+        val shuffleShape = when {
+            state.smartShuffle -> dev.lelonio.square.ui.theme.ScallopedCookieShape(8, 0.08f)
+            state.shuffleEnabled -> RoundedCornerShape(14.dp)
+            else -> CircleShape
+        }
+        val shuffleBg = when {
+            state.smartShuffle -> palette.tertiaryContainer.copy(alpha = 0.94f)
+            state.shuffleEnabled -> palette.secondaryContainer.copy(alpha = 0.92f)
+            else -> Color.Transparent
+        }
+        val shuffleInk = when {
+            state.smartShuffle -> palette.onTertiaryContainer
+            state.shuffleEnabled -> palette.onSecondaryContainer
+            else -> palette.onSurface.copy(alpha = 0.72f)
+        }
         Box(
             Modifier
                 .graphicsLayer { alpha = toggles() }
                 .size(44.dp)
-                .clip(if (state.shuffleEnabled) dev.lelonio.square.ui.theme.ScallopedCookieShape(8, 0.08f) else CircleShape)
-                .background(
-                    if (state.shuffleEnabled) palette.tertiaryContainer.copy(alpha = 0.92f)
-                    else Color.Transparent,
-                )
+                .clip(shuffleShape)
+                .background(shuffleBg)
                 .clickable { if (toggles() > 0.5f) onToggleShuffle() },
             contentAlignment = Alignment.Center,
         ) {
-            Icon(
-                PhosphorIcons.Regular.Shuffle,
-                contentDescription = stringResource(if (state.smartShuffle) R.string.smart_shuffle else R.string.shuffle_play),
-                tint = if (state.shuffleEnabled) palette.onTertiaryContainer else palette.onSurface.copy(alpha = 0.72f),
-                modifier = Modifier.size(22.dp),
-            )
+            Box(Modifier.size(if (state.smartShuffle) 28.dp else 22.dp)) {
+                Icon(
+                    PhosphorIcons.Regular.Shuffle,
+                    contentDescription = stringResource(if (state.smartShuffle) R.string.smart_shuffle else R.string.shuffle_play),
+                    tint = shuffleInk,
+                    modifier = Modifier.size(22.dp).align(Alignment.BottomStart),
+                )
+                if (state.smartShuffle) {
+                    Icon(
+                        PhosphorIcons.Regular.Sparkle,
+                        contentDescription = null,
+                        tint = shuffleInk,
+                        modifier = Modifier.size(11.dp).align(Alignment.TopEnd),
+                    )
+                }
+            }
         }
 
         ExpressiveSkipPill(
@@ -3842,6 +3864,9 @@ private fun LyricsStage(
     val heardMs = remember(positionMs) {
         androidx.compose.runtime.derivedStateOf { (positionMs.value - delayMs).coerceAtLeast(0L) }
     }
+    val live: () -> Long? = {
+        dev.lelonio.square.playback.HeardPosition.now()?.let { (it - delayMs).coerceAtLeast(0L) }
+    }
     val seekHeard: (Long) -> Unit = { onSeek((it + delayMs).coerceAtLeast(0L)) }
 
     // Off when a song starts: turning it on is asking to read this one.
@@ -3985,7 +4010,9 @@ private fun LyricsStage(
                     ) {
                         ClassicLyricsView(
                             lyrics = shown ?: lyrics,
-                            positionMs = heardMs,
+                            position = heardMs,
+                            isPlaying = isPlaying,
+                            live = live,
                             showTranslation = translated || romanized,
                             onSeek = seekHeard,
                             modifier = Modifier.fillMaxSize(),
@@ -4000,6 +4027,7 @@ private fun LyricsStage(
                             lyrics = shown ?: lyrics,
                             positionMs = heardMs,
                             isPlaying = isPlaying,
+                            live = live,
                             showTranslation = translated || romanized,
                             syncMode = syncMode,
                             multiActiveLines = multiActiveLines,

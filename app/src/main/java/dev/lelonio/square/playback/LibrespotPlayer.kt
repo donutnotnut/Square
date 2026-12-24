@@ -71,14 +71,8 @@ class LibrespotPlayer(
      * AudioOutput.setPlaybackActive.
      */
     private val onPlaybackActive: (Boolean) -> Unit,
-    /**
-     * Holds the reverb down while the music is ducked.
-     *
-     * Separate from the volume below because it has to be: the room is an
-     * effect on the output mix, and its send is fed before the level this
-     * player sets. See AudioOutput.duckReverb.
-     */
-    private val onDuckReverb: (Float) -> Unit,
+    /** Steps back under another app's sound, or comes back; see AudioOutput.duck. */
+    private val onDuck: (Boolean) -> Unit,
 ) : SimpleBasePlayer(looper), NativeEvents {
 
     // The service and backend share the output registered with the native sink.
@@ -124,6 +118,7 @@ class LibrespotPlayer(
         awaitingLoadStart = targetUri != null && targetUri == lastReportedUri
         wantedWhenLoadIsSent = startPlaying || playWhenReady || wantPlay
         clearSeek()
+        moved()
         this.positionMs = positionMs.toLong()
         playbackState = Player.STATE_BUFFERING
         handler.removeCallbacks(giveUpOnOwnQueue)
@@ -171,7 +166,7 @@ class LibrespotPlayer(
         context,
         onPause = { engine("pause") { NativeBridge.pause() } },
         onResume = { engine("play") { NativeBridge.play() } },
-        onDuck = ::applyDuck,
+        onDuck = { onDuck(it) },
         pauseOnLoss = {
             !keepSounding && (context.applicationContext as? dev.lelonio.square.SquareApplication)
                 ?.preferences?.pauseForOtherApps?.value != false
@@ -201,9 +196,6 @@ class LibrespotPlayer(
             NativeBridge.setKeepSounding(value || dev.lelonio.square.playback.core.FileVoice.current != null)
         }
 
-    /** Volume before ducking, so it can be put back exactly. */
-    private var volumeBeforeDuck: Int? = null
-
     /** Mirrors what the engine last told us. Only touched on the app looper. */
     private var playbackState: @Player.State Int = Player.STATE_IDLE
     private var playWhenReady = false
@@ -212,13 +204,27 @@ class LibrespotPlayer(
     private var positionAdvancing = false
     private var positionAnchorSpeed = 1f
 
+    /** The last place the output had been told of when this one was asked for: a seek, a load. See AudioOutput.placeIn. */
+    private var placeSince = 0L
+
     private var positionMs: Long
-        get() = anchoredPosition(SystemClock.elapsedRealtime())
+        get() = heardPosition() ?: anchoredPosition(SystemClock.elapsedRealtime())
         set(value) {
             positionAnchorMs = value.coerceAtLeast(0L)
             positionAnchorRealtimeMs = SystemClock.elapsedRealtime()
             positionAdvancing = false
         }
+
+    private fun heardPosition(): Long? {
+        if (ownQueuePending || skipPending || skipInFlight || seekInFlight) return null
+        val uri = queue.items.getOrNull(queue.currentIndex)?.uri ?: return null
+        return audioOutput.placeIn(uri, placeSince)
+    }
+
+    /** The song starts anew, or elsewhere: what was heard of it before is not its place. */
+    private fun moved() {
+        placeSince = audioOutput.lastPlace()
+    }
 
     private fun anchoredPosition(now: Long): Long = positionAnchorMs +
         if (positionAdvancing) ((now - positionAnchorRealtimeMs) * positionAnchorSpeed).toLong() else 0L
@@ -239,7 +245,12 @@ class LibrespotPlayer(
         val anchorTime = positionAnchorRealtimeMs
         val duration = queue.items.getOrNull(queue.currentIndex)?.durationMs
             ?.takeIf { it > 0L } ?: Long.MAX_VALUE
+        // What is heard, where the output says it. The anchor is for what it
+        // cannot: a song not begun yet.
+        val uri = queue.items.getOrNull(queue.currentIndex)?.uri?.takeIf { heardPosition() != null }
+        val since = placeSince
         return PositionSupplier {
+            uri?.let { audioOutput.placeIn(it, since) }?.let { return@PositionSupplier it.coerceIn(0L, duration) }
             val elapsed = if (advancing) ((SystemClock.elapsedRealtime() - anchorTime) * speed).toLong() else 0L
             (anchor + elapsed).coerceIn(0L, duration)
         }
@@ -926,6 +937,7 @@ class LibrespotPlayer(
         // A skip starts the new track at its beginning. Media3 sends
         // C.TIME_UNSET for "wherever it starts", which as a number is very
         // negative and made the bar draw itself backwards.
+        moved()
         this.positionMs = positionMs.coerceAtLeast(0)
 
         // Paused: nothing is loaded until play; see deferredSkip. Held as a
@@ -1180,26 +1192,6 @@ class LibrespotPlayer(
         return Futures.immediateVoidFuture()
     }
 
-    /**
-     * Lower the volume for a transient interruption instead of pausing.
-     *
-     * librespot's volume is a raw 0..65535 value, so the previous one is kept
-     * verbatim and restored rather than recomputed.
-     */
-    private fun applyDuck(ducked: Boolean) {
-        onDuckReverb(if (ducked) DUCK_FACTOR.toFloat() else 1f)
-        engine(if (ducked) "duck" else "unduck") {
-            if (ducked && volumeBeforeDuck == null) {
-                val current = NativeBridge.volume
-                volumeBeforeDuck = current
-                NativeBridge.volume = (current * DUCK_FACTOR).toInt()
-            } else if (!ducked) {
-                volumeBeforeDuck?.let { NativeBridge.volume = it }
-                volumeBeforeDuck = null
-            }
-        }
-    }
-
     override fun handleSeek(
         mediaItemIndex: Int,
         newPositionMs: Long,
@@ -1267,6 +1259,7 @@ class LibrespotPlayer(
 
     private fun setSeekPending(target: Long) {
         seekInFlight = true
+        moved()
         seekTargetMs = target
         positionMs = target
         handler.removeCallbacks(seekGaveUp)
@@ -1492,6 +1485,7 @@ class LibrespotPlayer(
         sounding = false
         engineQueueStale = false
         resetTrackRequests()
+        moved()
         positionMs = 0
         playWhenReady = false
         playbackState = Player.STATE_IDLE
@@ -1597,6 +1591,7 @@ class LibrespotPlayer(
 
         shuffleEnabled = shuffleOrder != null
         this.repeatMode = repeatMode
+        moved()
         this.positionMs = positionMs
         playWhenReady = false
         wantPlay = false
@@ -2389,8 +2384,6 @@ class LibrespotPlayer(
             ).build()
         }
 
-        /** Ducked volume, as a fraction of the current one. */
-        const val DUCK_FACTOR = 0.3
 
         /** Everything the engine and this queue can actually carry out. */
         val COMMANDS: Player.Commands = Player.Commands.Builder()

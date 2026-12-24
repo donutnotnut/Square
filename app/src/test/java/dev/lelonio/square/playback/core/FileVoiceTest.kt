@@ -125,42 +125,38 @@ class FileVoiceTest {
         assertFalse(voice.sounding)
     }
 
-    /** Decoded positions from librespot run ahead of the speaker by AudioTrack's buffer latency. */
-    @Test fun positionSubtractsBufferedLatency() {
-        var latency = 500L
-        var flushed = 0
-        val buffered = FileVoice(
-            post = { it() },
-            heard = {},
-            changed = {},
-            latencyMs = { latency },
-            onSeek = { flushed++ },
+    /** With an output to ask, its place is what is heard, and a seek is held until its music is. */
+    @Test fun itsPlaceIsWhatIsHeard() {
+        var last = 3L
+        var heard: Pair<Long, Long>? = null
+        val voice = FileVoice(
+            post = { it() }, heard = {}, changed = {},
             engine = object : FileVoice.Engine {
-                override fun load(uri: String, play: Boolean, positionMs: Long, contextUri: String) {}
-                override fun play() {}
-                override fun pause() {}
-                override fun stop() {}
-                override fun seek(positionMs: Long) {}
+                override fun load(uri: String, play: Boolean, positionMs: Long, contextUri: String) = Unit
+                override fun play() = Unit
+                override fun pause() = Unit
+                override fun stop() = Unit
+                override fun seek(positionMs: Long) = Unit
+            },
+            ear = object : FileVoice.Ear {
+                override fun place(uri: String, since: Long) = heard?.takeIf { it.first > since }?.second
+                override fun last() = last
             },
             now = { clock },
             line = { it.run() },
         )
-        buffered.load("a", true, 0, null)
-        buffered.onEngine("playing", "a", 0)
-        // Still travelling through the 500 ms buffer: audible position stays at 0 until 500 ms elapse.
-        clock += 250
-        assertEquals(0L, buffered.position())
-        clock += 500
-        assertEquals(250L, buffered.position())
-        // Next decoded tick at 1500 ms with 500 ms buffered lands cleanly at 1000 ms.
-        buffered.onEngine("position", "a", 1_500)
-        assertEquals(1_000L, buffered.position())
-        // Pausing holds the audible place instead of jumping forward by the buffer length.
-        buffered.onEngine("paused", "a", 2_000)
-        assertEquals(1_500L, buffered.position())
-        // Seeking flushes pre-seek buffered audio.
-        buffered.seek(30_000)
-        assertEquals(2, flushed)
-        assertEquals(30_000L, buffered.position())
+        voice.load("a", true, 0, null)
+        voice.onEngine("playing", "a", 0)
+        clock += 400
+        assertEquals(0, voice.position())
+        last = 4
+        heard = 4L to 120L
+        assertEquals(120, voice.position())
+        voice.onEngine("position", "a", 900)
+        assertEquals(120, voice.position())
+        voice.seek(60_000)
+        assertEquals(60_000, voice.position())
+        heard = 5L to 60_010L
+        assertEquals(60_010, voice.position())
     }
 }
