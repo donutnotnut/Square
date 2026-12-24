@@ -520,8 +520,8 @@ fun PieceOf(kind: String, content: @Composable () -> Unit) {
 
 /** A whole card as one piece: what is inside it does not travel on its own. */
 @Composable
-fun Piece(content: @Composable () -> Unit) {
-    Box(Modifier.arrives("card")) {
+fun Piece(modifier: Modifier = Modifier, content: @Composable () -> Unit) {
+    Box(modifier.arrives("card"), propagateMinConstraints = true) {
         CompositionLocalProvider(LocalPage provides null, content = content)
     }
 }

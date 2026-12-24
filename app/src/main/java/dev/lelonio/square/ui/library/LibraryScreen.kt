@@ -1,5 +1,6 @@
 package dev.lelonio.square.ui.library
 
+import dev.lelonio.square.ui.components.Piece
 import dev.lelonio.square.ui.components.arrives
 import dev.lelonio.square.ui.components.room
 import dev.lelonio.square.ui.pageFade
@@ -979,58 +980,60 @@ private fun GridTile(
             elevated -> palette.primary.copy(alpha = 0.28f)
             else -> palette.outlineVariant.copy(alpha = 0.45f)
         }
-        Column(
-            Modifier
-                .graphicsLayer {
-                    scaleX = 1f + 0.04f * lift
-                    scaleY = 1f + 0.04f * lift
-                }
-                .clip(shape)
-                .background(cardColor)
-                .border(1.dp, borderColor, shape)
-                .pageArea(area, corner = 20.dp, whole = false)
-                .pressable(onClick, shape = shape, onLongClick = onLongClick)
-                .padding(10.dp),
-        ) {
-            Box {
-                Artwork(
-                    url = playlist.artworkUrl,
-                    title = playlist.name,
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .aspectRatio(1f),
-                    corner = 14.dp,
-                    decodeSize = 220.dp,
-                )
-                if (dragHandle != null) {
-                    Icon(
-                        PhosphorIcons.Regular.DotsSixVertical,
-                        contentDescription = stringResource(R.string.queue_reorder),
-                        tint = palette.onSecondaryContainer,
+        Piece {
+            Column(
+                Modifier
+                    .graphicsLayer {
+                        scaleX = 1f + 0.04f * lift
+                        scaleY = 1f + 0.04f * lift
+                    }
+                    .clip(shape)
+                    .background(cardColor)
+                    .border(1.dp, borderColor, shape)
+                    .pageArea(area, corner = 20.dp, whole = false)
+                    .pressable(onClick, shape = shape, onLongClick = onLongClick)
+                    .padding(10.dp),
+            ) {
+                Box {
+                    Artwork(
+                        url = playlist.artworkUrl,
+                        title = playlist.name,
                         modifier = Modifier
-                            .align(Alignment.TopEnd)
-                            .then(dragHandle)
-                            .padding(8.dp)
-                            .clip(CircleShape)
-                            .background(palette.secondaryContainer.copy(alpha = 0.85f))
-                            .padding(8.dp)
-                            .size(18.dp),
+                            .fillMaxWidth()
+                            .aspectRatio(1f),
+                        corner = 14.dp,
+                        decodeSize = 220.dp,
+                    )
+                    if (dragHandle != null) {
+                        Icon(
+                            PhosphorIcons.Regular.DotsSixVertical,
+                            contentDescription = stringResource(R.string.queue_reorder),
+                            tint = palette.onSecondaryContainer,
+                            modifier = Modifier
+                                .align(Alignment.TopEnd)
+                                .then(dragHandle)
+                                .padding(8.dp)
+                                .clip(CircleShape)
+                                .background(palette.secondaryContainer.copy(alpha = 0.85f))
+                                .padding(8.dp)
+                                .size(18.dp),
+                        )
+                    }
+                }
+                Row(
+                    Modifier.padding(top = 10.dp, start = 2.dp, end = 2.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    if (pinned) PinMark(Modifier.padding(end = 6.dp))
+                    Text(
+                        modifier = Modifier.arrives("caption"),
+                        text = playlist.name,
+                        style = MaterialTheme.typography.titleMedium,
+                        color = if (active) palette.primary else palette.onSurface,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis,
                     )
                 }
-            }
-            Row(
-                Modifier.padding(top = 10.dp, start = 2.dp, end = 2.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                if (pinned) PinMark(Modifier.padding(end = 6.dp))
-                Text(
-                    modifier = Modifier.arrives("caption"),
-                    text = playlist.name,
-                    style = MaterialTheme.typography.titleMedium,
-                    color = if (active) palette.primary else palette.onSurface,
-                    maxLines = 2,
-                    overflow = TextOverflow.Ellipsis,
-                )
             }
         }
     } else {
@@ -1123,59 +1126,60 @@ private fun ListRow(
             else -> palette.outlineVariant.copy(alpha = 0.45f)
         }
         val titleColor = if (active) palette.primary else palette.onSurface
-        Row(
-            Modifier
-                .arrives("row")
-                .fillMaxWidth()
-                .clip(shape)
-                .background(rowColor)
-                .border(1.dp, borderColor, shape)
-                .pageArea(area, corner = 20.dp, whole = true)
-                .pressable(
-                    onClick,
-                    shape = shape,
-                    pressedScale = 0.98f,
-                    onLongClick = onLongClick,
+        Piece {
+            Row(
+                Modifier
+                    .fillMaxWidth()
+                    .clip(shape)
+                    .background(rowColor)
+                    .border(1.dp, borderColor, shape)
+                    .pageArea(area, corner = 20.dp, whole = true)
+                    .pressable(
+                        onClick,
+                        shape = shape,
+                        pressedScale = 0.98f,
+                        onLongClick = onLongClick,
+                    )
+                    .padding(horizontal = 12.dp, vertical = 10.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Artwork(
+                    url = playlist.artworkUrl,
+                    title = playlist.name,
+                    modifier = Modifier.size(52.dp),
+                    corner = 14.dp,
+                    decodeSize = 52.dp,
                 )
-                .padding(horizontal = 12.dp, vertical = 10.dp),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            Artwork(
-                url = playlist.artworkUrl,
-                title = playlist.name,
-                modifier = Modifier.size(52.dp),
-                corner = 14.dp,
-                decodeSize = 52.dp,
-            )
-            Text(
-                playlist.name,
-                style = MaterialTheme.typography.titleMedium,
-                color = titleColor,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-                modifier = Modifier.arrives("caption")
-                    .padding(start = 16.dp)
-                    .weight(1f)
-                    .then(
-                        area.name(
-                            playlist.name,
-                            MaterialTheme.typography.titleMedium,
-                            titleColor,
-                            dev.lelonio.square.ui.theme.pageGround(),
+                Text(
+                    playlist.name,
+                    style = MaterialTheme.typography.titleMedium,
+                    color = titleColor,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.arrives("caption")
+                        .padding(start = 16.dp)
+                        .weight(1f)
+                        .then(
+                            area.name(
+                                playlist.name,
+                                MaterialTheme.typography.titleMedium,
+                                titleColor,
+                                dev.lelonio.square.ui.theme.pageGround(),
+                            ),
                         ),
-                    ),
-            )
-            if (pinned) PinMark()
-            if (dragHandle != null) {
-                Icon(
-                    PhosphorIcons.Regular.DotsSixVertical,
-                    contentDescription = stringResource(R.string.queue_reorder),
-                    tint = palette.onSurfaceVariant,
-                    modifier = dragHandle
-                        .padding(start = 4.dp)
-                        .padding(8.dp)
-                        .size(20.dp),
                 )
+                if (pinned) PinMark()
+                if (dragHandle != null) {
+                    Icon(
+                        PhosphorIcons.Regular.DotsSixVertical,
+                        contentDescription = stringResource(R.string.queue_reorder),
+                        tint = palette.onSurfaceVariant,
+                        modifier = dragHandle
+                            .padding(start = 4.dp)
+                            .padding(8.dp)
+                            .size(20.dp),
+                    )
+                }
             }
         }
     } else {
@@ -1392,34 +1396,36 @@ private fun ArtistShelf(
                 if (expressive) {
                     val palette = Expressive
                     val cardShape = RoundedCornerShape(20.dp)
-                    Column(
-                        Modifier
-                            .width(92.dp)
-                            .clip(cardShape)
-                            .background(palette.ambientCardColor())
-                            .border(1.dp, palette.outlineVariant.copy(alpha = 0.45f), cardShape)
-                            .pressable({ onOpen(artist) }, shape = cardShape)
-                            .padding(horizontal = 10.dp, vertical = 10.dp),
-                        horizontalAlignment = Alignment.CenterHorizontally,
-                    ) {
-                        Artwork(
-                            url = artist.artworkUrl,
-                            title = artist.title,
-                            modifier = Modifier
-                                .size(68.dp)
-                                .clip(CircleShape),
-                            corner = 34.dp,
-                            decodeSize = 72.dp,
-                        )
-                        Text(
-                            artist.title,
-                            style = MaterialTheme.typography.labelMedium,
-                            color = palette.onSurface,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                            textAlign = TextAlign.Center,
-                            modifier = Modifier.arrives("caption").padding(top = 8.dp),
-                        )
+                    Piece {
+                        Column(
+                            Modifier
+                                .width(92.dp)
+                                .clip(cardShape)
+                                .background(palette.ambientCardColor())
+                                .border(1.dp, palette.outlineVariant.copy(alpha = 0.45f), cardShape)
+                                .pressable({ onOpen(artist) }, shape = cardShape)
+                                .padding(horizontal = 10.dp, vertical = 10.dp),
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                        ) {
+                            Artwork(
+                                url = artist.artworkUrl,
+                                title = artist.title,
+                                modifier = Modifier
+                                    .size(68.dp)
+                                    .clip(CircleShape),
+                                corner = 34.dp,
+                                decodeSize = 72.dp,
+                            )
+                            Text(
+                                artist.title,
+                                style = MaterialTheme.typography.labelMedium,
+                                color = palette.onSurface,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                textAlign = TextAlign.Center,
+                                modifier = Modifier.arrives("caption").padding(top = 8.dp),
+                            )
+                        }
                     }
                 } else {
                     Column(
