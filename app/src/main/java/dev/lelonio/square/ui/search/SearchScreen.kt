@@ -103,6 +103,7 @@ fun SearchScreen(
     /** No connection: the catalogue cannot be searched at all. */
     offline: Boolean = false,
     onEnqueue: (CatalogTrack) -> Unit,
+    onAddToPlaylist: (CatalogTrack) -> Unit = {},
     /** Opens the same track sheet the library rows open. */
     onTrackMenu: (CatalogTrack) -> Unit,
     onOpenContext: (SearchItem) -> Unit,
@@ -305,7 +306,10 @@ fun SearchScreen(
                         val hit = top[index]
                         val track = hit.track
                         if (track != null) {
-                            SwipeToQueue(onQueue = { onEnqueue(track) }) {
+                            SwipeToQueue(
+                                onQueue = { onEnqueue(track) },
+                                onAddToPlaylist = { onAddToPlaylist(track) },
+                            ) {
                                 ResultRow(
                                     title = track.name,
                                     subtitle = track.artist,
@@ -351,7 +355,10 @@ fun SearchScreen(
                         contentType = { "track" },
                     ) { index ->
                         val track = tracks[index]
-                        SwipeToQueue(onQueue = { onEnqueue(track) }) {
+                        SwipeToQueue(
+                            onQueue = { onEnqueue(track) },
+                            onAddToPlaylist = { onAddToPlaylist(track) },
+                        ) {
                             ResultRow(
                                 title = track.name,
                                 subtitle = track.artist,
@@ -380,7 +387,10 @@ fun SearchScreen(
                         contentType = { "track" },
                     ) { index ->
                         val video = videos[index]
-                        SwipeToQueue(onQueue = { onEnqueue(video) }) {
+                        SwipeToQueue(
+                            onQueue = { onEnqueue(video) },
+                            onAddToPlaylist = { onAddToPlaylist(video) },
+                        ) {
                             ResultRow(
                                 title = video.name,
                                 subtitle = video.artist,
@@ -418,7 +428,10 @@ fun SearchScreen(
                         contentType = { "track" },
                     ) { index ->
                         val episode = episodes[index]
-                        SwipeToQueue(onQueue = { onEnqueue(episode) }) {
+                        SwipeToQueue(
+                            onQueue = { onEnqueue(episode) },
+                            onAddToPlaylist = { onAddToPlaylist(episode) },
+                        ) {
                             ResultRow(
                                 title = episode.name,
                                 subtitle = dev.lelonio.square.ui.library.episodeLine(episode, showName = true),

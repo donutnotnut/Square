@@ -1439,13 +1439,21 @@ object SoloistEngine {
     fun addToQueue(uri: String): Unit {
         queuedByHand.add(uri)
         // As Spotify's app queues a song: the whole queue sent back with it
-        // after what was queued before, ahead of the context's songs.
+        // after what was queued by hand before, ahead of both Square's own
+        // queued list (isOwn) and the context's songs. Without checking isOwn,
+        // a Square-managed list's 79+ `source == "queue"` entries pushed the
+        // new song to index 79 where Spotify truncated it off the end.
         connectWork.execute {
             val now = whole()
             val upcoming = now.upcoming
-            val at = upcoming.indexOfFirst { it.source != "queue" }.let { if (it < 0) upcoming.size else it }
+            val at = upcoming.indexOfFirst { it.source != "queue" || isOwn(it) || (it.song.uri in ownList && it.song.uri !in queuedByHand) }
+                .let { if (it < 0) upcoming.size else it }
             val added = QueueEntry(uid = "", source = "queue", song = Song(uri = uri, name = "", artists = emptyList(), album = "", coverUrl = null, durationMs = 0))
-            if (!setQueue(now.previous.reversed(), upcoming.take(at) + added + upcoming.drop(at), edit = false)) {
+            val next = upcoming.take(at) + added + upcoming.drop(at)
+            Log.i(TAG, "addToQueue $uri at index $at of ${upcoming.size} upcoming (first=${upcoming.firstOrNull()?.let { "${it.source}:${it.uid}" }})")
+            if (setQueue(now.previous.reversed(), next, edit = false)) {
+                expectQueue(next)
+            } else {
                 command("add_to_queue", "uri" to uri)
             }
         }

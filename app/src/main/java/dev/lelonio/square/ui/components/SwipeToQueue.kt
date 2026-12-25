@@ -35,6 +35,7 @@ import kotlin.math.abs
 import kotlin.math.roundToInt
 import com.adamglin.PhosphorIcons
 import com.adamglin.phosphoricons.Regular
+import com.adamglin.phosphoricons.regular.Plus
 import com.adamglin.phosphoricons.regular.Queue
 import com.adamglin.phosphoricons.regular.Trash
 
@@ -62,6 +63,7 @@ fun SwipeToQueue(
     onQueue: (() -> Unit)?,
     modifier: Modifier = Modifier,
     onRemove: (() -> Unit)? = null,
+    onAddToPlaylist: (() -> Unit)? = null,
     content: @Composable () -> Unit,
 ) {
     val offset = remember { Animatable(0f) }
@@ -71,6 +73,7 @@ fun SwipeToQueue(
     // Read at release rather than captured when the gesture was set up.
     val queue by rememberUpdatedState(onQueue)
     val remove by rememberUpdatedState(onRemove)
+    val addToPlaylist by rememberUpdatedState(onAddToPlaylist)
 
     val threshold = with(density) { THRESHOLD.toPx() }
     val maximum = with(density) { MAX_DRAG.toPx() }
@@ -81,24 +84,40 @@ fun SwipeToQueue(
         // noise.
         val progress = (abs(offset.value) / threshold).coerceIn(0f, 1f)
         if (progress > 0f) {
-            val removing = offset.value > 0f
-            val tint = if (removing) MaterialTheme.colorScheme.error else dev.lelonio.square.ui.theme.Accent
+            val swipingRight = offset.value > 0f
+            val removing = swipingRight && onRemove != null
+            val addingToPlaylist = swipingRight && onRemove == null && onAddToPlaylist != null
+            val tint = when {
+                removing -> MaterialTheme.colorScheme.error
+                addingToPlaylist -> MaterialTheme.colorScheme.primary
+                else -> dev.lelonio.square.ui.theme.Accent
+            }
+            val icon = when {
+                removing -> PhosphorIcons.Regular.Trash
+                addingToPlaylist -> PhosphorIcons.Regular.Plus
+                else -> PhosphorIcons.Regular.Queue
+            }
+            val labelRes = when {
+                removing -> R.string.delete
+                addingToPlaylist -> R.string.add_to_playlist
+                else -> R.string.queued
+            }
             Row(
                 Modifier
                     .matchParentSize()
                     .padding(horizontal = 30.dp)
                     .graphicsLayer { alpha = progress },
-                horizontalArrangement = if (removing) Arrangement.Start else Arrangement.End,
+                horizontalArrangement = if (swipingRight) Arrangement.Start else Arrangement.End,
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 Icon(
-                    if (removing) PhosphorIcons.Regular.Trash else PhosphorIcons.Regular.Queue,
+                    icon,
                     contentDescription = null,
                     tint = tint,
                     modifier = Modifier.size(20.dp),
                 )
                 Text(
-                    stringResource(if (removing) R.string.delete else R.string.queued),
+                    stringResource(labelRes),
                     style = MaterialTheme.typography.labelLarge,
                     color = tint,
                     modifier = Modifier.padding(start = 8.dp),
@@ -111,11 +130,12 @@ fun SwipeToQueue(
                 .fillMaxWidth()
                 .graphicsLayer { translationX = offset.value }
                 .background(MaterialTheme.colorScheme.background)
-                .pointerInput(onQueue != null, onRemove != null) {
+                .pointerInput(onQueue != null, onRemove != null, onAddToPlaylist != null) {
                     detectHorizontalDragGestures(
                         onDragEnd = {
                             val queueNow = queue
                             val removeNow = remove
+                            val playlistNow = addToPlaylist
                             when {
                                 queueNow != null && -offset.value >= threshold -> {
                                     haptics.performHapticFeedback(HapticFeedbackType.LongPress)
@@ -132,6 +152,11 @@ fun SwipeToQueue(
                                         removeNow()
                                     }
                                 }
+                                playlistNow != null && offset.value >= threshold -> {
+                                    haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                                    playlistNow()
+                                    scope.launch { offset.animateTo(0f, tween(220)) }
+                                }
                                 else -> scope.launch { offset.animateTo(0f, tween(220)) }
                             }
                         },
@@ -144,7 +169,7 @@ fun SwipeToQueue(
                         // being torn out of the list.
                         val next = (offset.value + dragAmount).coerceIn(
                             if (onQueue != null) -maximum else 0f,
-                            if (onRemove != null) maximum else 0f,
+                            if (onRemove != null || onAddToPlaylist != null) maximum else 0f,
                         )
                         scope.launch { offset.snapTo(next) }
                     }

@@ -2440,6 +2440,9 @@ fun SquareApp(
                                 onRemoveHistory = { uri -> viewModel.forgetSearchPlay(uri) },
                                 offline = offlineNow,
                                 onEnqueue = onEnqueue,
+                                onAddToPlaylist = { track ->
+                                    viewModel.openAddToPlaylist(track.uri, track.name)
+                                },
                                 onTrackMenu = { track ->
                                     trackMenu = TrackMenuRequest(
                                         track = track,
