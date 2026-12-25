@@ -138,17 +138,17 @@ fun dev.lelonio.square.data.RemotePlayback.asPlaybackState(on: String) = Playbac
 fun rememberRemotePositionMs(remote: dev.lelonio.square.data.RemotePlayback?): State<Long> {
     val position = remember { mutableLongStateOf(0L) }
 
-    LaunchedEffect(remote?.uri, remote?.positionMs, remote?.playing) {
+    LaunchedEffect(remote?.uri, remote?.positionMs, remote?.receivedAtMs, remote?.playing) {
         val current = remote ?: run {
             position.longValue = 0
             return@LaunchedEffect
         }
-        position.longValue = current.positionMs.coerceAtLeast(0)
+        position.longValue = current.livePositionMs()
         if (!current.playing) return@LaunchedEffect
 
         while (true) {
             delay(250)
-            position.longValue += 250
+            position.longValue = current.livePositionMs()
         }
     }
 

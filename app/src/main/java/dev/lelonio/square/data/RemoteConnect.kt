@@ -25,10 +25,48 @@ object RemoteConnect {
     private var playingAtOpen: Boolean? = null
     @Volatile
     internal var resumeHereHandler: ((RemotePlayback) -> Unit)? = null
+    @Volatile
+    internal var onTransferAway: ((String) -> Unit)? = null
+    @Volatile
+    private var transferredAwayAt: Long = 0L
+    @Volatile
+    private var lastClusterActive: String = ""
+    @Volatile
+    private var clusterHandedAway: Boolean = false
+
+    private const val TRANSFER_AWAY_GRACE_MS = 8_000L
 
     /** Capture the choice once per foreground opening, before later pauses. */
     fun onAppOpened() {
         playingAtOpen = _playback.value?.playing
+        // Recompute live remote position & active device on foreground return:
+        // Spotify does not resend a ClusterUpdate just because the screen woke.
+        if (runCatching { NativeBridge.isConnected }.getOrDefault(false)) {
+            kotlin.concurrent.thread(name = "connect-resume") { runCatching { refresh() } }
+        }
+    }
+
+    /** Called when Square explicitly moves playback to another device. */
+    fun notifyTransferAway(deviceId: String) {
+        if (deviceId.isEmpty() || isThisPhone(deviceId) || deviceId == soloist()) return
+        transferredAwayAt = android.os.SystemClock.elapsedRealtime()
+        clusterHandedAway = true
+        onTransferAway?.invoke(deviceId)
+        dev.lelonio.square.playback.soloist.SoloistEngine.askState()
+        kotlin.concurrent.thread(name = "connect-transfer-sync", isDaemon = true) {
+            runCatching {
+                Thread.sleep(700)
+                refresh()
+                Thread.sleep(1_300)
+                refresh()
+            }
+        }
+    }
+
+    /** Called when Soloist freshly becomes the active Connect device on this phone. */
+    fun onSoloistBecameActive() {
+        transferredAwayAt = 0L
+        clusterHandedAway = false
     }
 
     /** This device's own id, read once the engine has a session. */
@@ -138,9 +176,25 @@ object RemoteConnect {
         // bar the account's stale position and its buttons Web API requests.
         // Soloist says itself whether it is the account's player.
         val solo = soloist()
+        val soloActive = dev.lelonio.square.playback.soloist.SoloistEngine.state.value.active
+        val otherActive = active.isNotEmpty() && active != solo && active != ownId
+        if (solo != null) {
+            if (lastClusterActive == solo && otherActive) {
+                clusterHandedAway = true
+            } else if (active == solo || active.isEmpty()) {
+                clusterHandedAway = false
+            }
+            if (otherActive && soloActive) {
+                // Cluster already names another device while Soloist still thinks
+                // it is active: ask Soloist to reconcile its is_active state.
+                dev.lelonio.square.playback.soloist.SoloistEngine.askState()
+            }
+        }
+        if (active.isNotEmpty()) lastClusterActive = active
+        val recentlyTransferredAway =
+            android.os.SystemClock.elapsedRealtime() - transferredAwayAt < TRANSFER_AWAY_GRACE_MS
         val elsewhere = if (solo != null) {
-            !dev.lelonio.square.playback.soloist.SoloistEngine.state.value.active &&
-                active.isNotEmpty() && active != solo && active != ownId
+            otherActive && (!soloActive || clusterHandedAway || recentlyTransferredAway)
         } else {
             NativeBridge.playbackElsewhere && active != sdkId
         }
@@ -249,6 +303,9 @@ object RemoteConnect {
         synchronized(known) { known.evictAll() }
         synchronized(knownNext) { knownNext.evictAll() }
         playingAtOpen = null
+        transferredAwayAt = 0L
+        lastClusterActive = ""
+        clusterHandedAway = false
         sdkId = null
         _elsewhere.value = false
         _playback.value = null
@@ -356,7 +413,9 @@ object RemoteConnect {
         // the song and the second along. Sent as a command to the device
         // instead, the device became active with nothing to play, or nothing
         // happened at all.
-        val source = _devices.value.firstOrNull { it.active }?.id ?: ownId
+        val source = _devices.value.firstOrNull { it.active }?.id
+            ?: soloist()?.takeIf { dev.lelonio.square.playback.soloist.SoloistEngine.state.value.active }
+            ?: ownId
         val moved = source.isNotEmpty() && source != deviceId && runCatching {
             NativeBridge.spclient(
                 "POST",
@@ -366,12 +425,14 @@ object RemoteConnect {
         }.onFailure { android.util.Log.w(TAG, "transfer from $source to $deviceId refused: $it") }.isSuccess
         if (moved) {
             android.util.Log.i(TAG, "playback transferred from $source to $deviceId")
+            notifyTransferAway(deviceId)
             return
         }
         send(
             deviceId,
             """{"command":{"endpoint":"transfer","transfer_options":{"restore_paused":"restore"}}}""",
         )
+        notifyTransferAway(deviceId)
     }
 
     private fun command(deviceId: String, endpoint: String) =
@@ -408,7 +469,15 @@ data class RemotePlayback(
     val repeatTrack: Boolean,
     /** What plays after it there, in that device's order; see remote.rs. */
     val next: List<RemoteTrack> = emptyList(),
+    /** Elapsed realtime when [positionMs] was read, so UI & MediaSession tick wall-clock accurately. */
+    val receivedAtMs: Long = android.os.SystemClock.elapsedRealtime(),
 ) {
+    /** Current position on the remote device right now, anchored to wall clock rather than frame count. */
+    fun livePositionMs(nowElapsedMs: Long = android.os.SystemClock.elapsedRealtime()): Long {
+        val base = positionMs.coerceAtLeast(0L)
+        val live = if (playing) base + (nowElapsedMs - receivedAtMs).coerceAtLeast(0L) else base
+        return if (durationMs > 0L) live.coerceAtMost(durationMs) else live
+    }
     /**
      * The cover as something that can actually be fetched.
      *

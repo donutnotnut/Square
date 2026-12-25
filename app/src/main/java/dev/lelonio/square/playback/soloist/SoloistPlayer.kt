@@ -321,6 +321,7 @@ class SoloistPlayer(
         bindEffects()
         // Another device starting or stopping, or its volume moving, changes
         // what the session says of itself; see remoteTarget.
+        dev.lelonio.square.data.RemoteConnect.onTransferAway = transferAwayListener
         scope.launch {
             kotlinx.coroutines.flow.combine(
                 dev.lelonio.square.data.RemoteConnect.elsewhereActive,
@@ -328,12 +329,23 @@ class SoloistPlayer(
             ) { elsewhere, devices -> elsewhere to devices.firstOrNull { it.active }?.let { it.id to it.volume } }
                 .collect {
                     main.post {
-                        // Another device's music after all: the file gives way.
-                        behind?.takeIf { inFile && elsewhere() }?.let { was ->
-                            keepAsLocal(was)
-                            wantPlay = false
+                        if (released) return@post
+                        // Another device's music: local file or Soloist audio gives way immediately.
+                        if (elsewhere() && !chosenHere && sentUri == null) {
+                            when {
+                                inFile -> yieldToOtherDevice(behind ?: state)
+                                early -> {
+                                    dropFile()
+                                    wantPlay = false
+                                    focus.abandonFocus()
+                                    invalidateState()
+                                }
+                                local == null && (wantPlay || state.playing) -> yieldToOtherDevice(state)
+                                else -> invalidateState()
+                            }
+                        } else {
+                            invalidateState()
                         }
-                        invalidateState()
                     }
                 }
         }
@@ -457,6 +469,46 @@ class SoloistPlayer(
     private fun elsewhere(): Boolean = dev.lelonio.square.data.RemoteConnect.elsewhereActive.value ||
         dev.lelonio.square.data.RemoteConnect.devices.value.any { it.active && it.id != SoloistEngine.deviceId }
 
+    private val transferAwayListener: (String) -> Unit = {
+        main.post {
+            if (released) return@post
+            dropLead()
+            when {
+                inFile -> yieldToOtherDevice(behind ?: state)
+                early -> {
+                    dropFile()
+                    SoloistAudio.pauseNow()
+                    wantPlay = false
+                    chosenHere = false
+                    focus.abandonFocus()
+                    invalidateState()
+                }
+                local == null && (wantPlay || state.playing || state.active) -> yieldToOtherDevice(state)
+                else -> {
+                    SoloistAudio.pauseNow()
+                    wantPlay = false
+                    chosenHere = false
+                    focus.abandonFocus()
+                    invalidateState()
+                }
+            }
+        }
+    }
+
+    /** Another device took playback: stop local file & Soloist audio immediately and mirror it. */
+    private fun yieldToOtherDevice(from: SoloistEngine.State) {
+        deferredAdvance = null
+        chosenHere = false
+        dropLead()
+        keepAsLocal(from)
+        // Also stop FileVoice even if from.song was null so audio never leaks on phone.
+        if (voice?.uri != null || turns.file) dropFile()
+        SoloistAudio.pauseNow()
+        wantPlay = false
+        focus.abandonFocus()
+        invalidateState()
+    }
+
     /** Whether [next] is Soloist gone from behind a file, which goes on without it. */
     private fun lostBehindFile(next: SoloistEngine.State): Boolean {
         if (!inFile || elsewhere()) return false
@@ -473,15 +525,32 @@ class SoloistPlayer(
         }
         if (behind == null) {
             if (!state.active) return false
+            // Soloist is still running, signed in, and online: Spotify cleanly
+            // deactivated it because another device (e.g. PC) took playback.
+            // Never keep playing locally or steal active status back!
+            if (next.running && next.loggedIn && !dev.lelonio.square.playback.NetworkWatch.gone) {
+                android.util.Log.i("SoloistPlayer", "Soloist deactivated while online: yielding file to other device")
+                return false
+            }
             android.util.Log.i("SoloistPlayer", "Soloist lost behind the file, which goes on")
             behind = state
         }
         state = next
-        // Signed in again: the account's player again, still waiting.
+        // Signed in again after genuine offline/restart: verify no other device
+        // took playback before re-activating Soloist.
         val now = android.os.SystemClock.elapsedRealtime()
         if (next.loggedIn && !dev.lelonio.square.playback.NetworkWatch.gone && now - activatedAt > ACTIVATE_EVERY_MS) {
             activatedAt = now
-            thread(name = "soloist-back") { SoloistEngine.activate() }
+            thread(name = "soloist-back") {
+                runCatching { dev.lelonio.square.data.RemoteConnect.refresh() }
+                if (elsewhere()) {
+                    main.post {
+                        if (!released) behind?.takeIf { inFile }?.let(::yieldToOtherDevice)
+                    }
+                } else {
+                    SoloistEngine.activate()
+                }
+            }
         }
         invalidateState()
         return true
@@ -1000,7 +1069,8 @@ class SoloistPlayer(
         // for Spotify Connect, libpulse's ahead buffer can let Soloist decode to
         // the end of the track a few seconds before FileVoice reaches its end/crossfade.
         // Hold that natural advance until FileVoice fires FileEnded so nothing is cut off.
-        if (inFile && turns.synced && !turns.moving && voice?.playing == true) {
+        if (!next.active) deferredAdvance = null
+        if (inFile && turns.synced && !turns.moving && voice?.playing == true && next.active) {
             val held = deferredAdvance
             if (held != null) {
                 if (next.uri == held.uri) {
@@ -1075,11 +1145,10 @@ class SoloistPlayer(
             sentUri = null
             fadeBackIn()
         }
-        if (local == null && was.active && !next.active && was.song != null) {
-            // The account's playback went to another device: the queue stays
-            // here, paused where it was, for play to bring it back.
-            keepAsLocal(was)
-            wantPlay = false
+        if (local == null && ((was.active && !next.active) || (!next.active && inFile)) && was.song != null) {
+            // The account's playback went to another device: stop local audio
+            // and file playback immediately; the queue stays paused for play to bring it back.
+            yieldToOtherDevice(was)
         }
         // A skip shown ahead of Soloist: done once Soloist plays the song it
         // went to (or something else has taken over the list shown).
@@ -1097,8 +1166,19 @@ class SoloistPlayer(
             resync = true
         }
         release(next, was)
-        if (next.active) chosenHere = false
-        if (was.active != next.active) thread { runCatching { dev.lelonio.square.data.RemoteConnect.refresh() } }
+        if (next.active) {
+            chosenHere = false
+            if (!was.active) dev.lelonio.square.data.RemoteConnect.onSoloistBecameActive()
+        }
+        if (was.active != next.active) {
+            thread(name = "connect-active-sync") { runCatching { dev.lelonio.square.data.RemoteConnect.refresh() } }
+            main.postDelayed({
+                if (!released) thread(name = "connect-active-sync-1") { runCatching { dev.lelonio.square.data.RemoteConnect.refresh() } }
+            }, 700L)
+            main.postDelayed({
+                if (!released) thread(name = "connect-active-sync-2") { runCatching { dev.lelonio.square.data.RemoteConnect.refresh() } }
+            }, 2_000L)
+        }
         // Soloist mixes a mixed playlist played as itself: the player wears
         // the mix's look while it does (see Mixes.playing).
         if (local == null) dev.lelonio.square.playback.Mixes.follow(next.contextUri?.takeIf { it.startsWith("spotify:playlist:") })
@@ -1346,7 +1426,7 @@ class SoloistPlayer(
     private var remoteItems: List<MediaItemData>? = null
 
     fun showRemote(playback: dev.lelonio.square.data.RemotePlayback?) {
-        val shown = { p: dev.lelonio.square.data.RemotePlayback? -> p?.copy(positionMs = 0, playing = false) }
+        val shown = { p: dev.lelonio.square.data.RemotePlayback? -> p?.copy(positionMs = 0, playing = false, receivedAtMs = 0) }
         if (shown(remote) != shown(playback)) remoteItems = null
         remote = playback
         invalidateState()
@@ -1406,7 +1486,16 @@ class SoloistPlayer(
             .setAvailableCommands(COMMANDS)
             .setPlaybackState(Player.STATE_READY)
             .setPlayWhenReady(playback.playing, Player.PLAY_WHEN_READY_CHANGE_REASON_REMOTE)
-            .setContentPositionMs(playback.positionMs)
+            .apply {
+                if (playback.playing) setContentPositionMs { playback.livePositionMs() }
+                else setContentPositionMs(playback.positionMs)
+            }
+            .setDeviceInfo(
+                androidx.media3.common.DeviceInfo.Builder(androidx.media3.common.DeviceInfo.PLAYBACK_TYPE_REMOTE)
+                    .setMinVolume(0)
+                    .setMaxVolume(REMOTE_STEPS)
+                    .build(),
+            )
             .setRepeatMode(
                 when {
                     playback.repeatTrack -> Player.REPEAT_MODE_ONE
@@ -1421,12 +1510,6 @@ class SoloistPlayer(
             val volume = remoteVolumeShown ?: (device.volume.toLong().times(REMOTE_STEPS).plus(32767).div(65535).toInt())
             builder
                 .setAvailableCommands(REMOTE_COMMANDS)
-                .setDeviceInfo(
-                    androidx.media3.common.DeviceInfo.Builder(androidx.media3.common.DeviceInfo.PLAYBACK_TYPE_REMOTE)
-                        .setMinVolume(0)
-                        .setMaxVolume(REMOTE_STEPS)
-                        .build(),
-                )
                 .setDeviceVolume(volume.coerceIn(0, REMOTE_STEPS))
         }
         return builder.build()
@@ -2666,6 +2749,9 @@ class SoloistPlayer(
 
     override fun handleRelease(): ListenableFuture<*> {
         released = true
+        if (dev.lelonio.square.data.RemoteConnect.onTransferAway === transferAwayListener) {
+            dev.lelonio.square.data.RemoteConnect.onTransferAway = null
+        }
         // As in handleStop: no play of this player's may land after it.
         sendJob?.cancel()
         sendJob = null

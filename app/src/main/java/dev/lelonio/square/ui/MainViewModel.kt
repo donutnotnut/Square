@@ -1273,6 +1273,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                 }
                 if (moved) {
                     delay(TRANSFER_SETTLE_MS)
+                    withContext(Dispatchers.IO) { runCatching { dev.lelonio.square.data.RemoteConnect.refresh() } }
                     refreshDevices()
                     return
                 }
@@ -1302,7 +1303,9 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                         (source != null && dev.lelonio.square.playback.soloist.SoloistEngine.playListOn(deviceId, uris, 0, at, null))
                 }
                 if (moved) {
+                    dev.lelonio.square.data.RemoteConnect.notifyTransferAway(deviceId)
                     delay(TRANSFER_SETTLE_MS)
+                    withContext(Dispatchers.IO) { runCatching { dev.lelonio.square.data.RemoteConnect.refresh() } }
                     refreshDevices()
                     return
                 }
@@ -1338,7 +1341,9 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                     .onFailure { android.util.Log.w(TAG, "list move by the Web API failed: ${chain(it)}") }
             val moved = connect || (container.webApi.isReady && web.isSuccess)
             if (moved) {
+                dev.lelonio.square.data.RemoteConnect.notifyTransferAway(deviceId)
                 delay(TRANSFER_SETTLE_MS)
+                withContext(Dispatchers.IO) { runCatching { dev.lelonio.square.data.RemoteConnect.refresh() } }
                 refreshDevices()
             } else {
                 android.util.Log.e(TAG, "list move failed")
@@ -1382,6 +1387,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
 
         runCatching { container.api.transferPlayback(TransferRequestDto(listOf(deviceId))) }
             .onSuccess {
+                dev.lelonio.square.data.RemoteConnect.notifyTransferAway(deviceId)
                 // Spotify reports the move a beat after acknowledging it, so the
                 // list is re-read rather than edited optimistically.
                 delay(TRANSFER_SETTLE_MS)
@@ -1391,6 +1397,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                 // request that is harmless when it is playing already.
                 runCatching { container.api.play(deviceId) }
                     .onFailure { android.util.Log.i(TAG, "play on $deviceId: ${describe(it)}") }
+                withContext(Dispatchers.IO) { runCatching { dev.lelonio.square.data.RemoteConnect.refresh() } }
                 refreshDevices()
             }
             .onFailure {

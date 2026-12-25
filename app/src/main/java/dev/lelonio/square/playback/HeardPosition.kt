@@ -17,6 +17,7 @@ object HeardPosition {
 
     /** Null while nothing plays on this phone: whoever asks goes by what the controller says. */
     fun now(): Long? {
+        if (dev.lelonio.square.data.RemoteConnect.elsewhereActive.value) return null
         val player = player?.invoke() ?: return null
         if (!player.isPlaying || player.deviceInfo.playbackType == DeviceInfo.PLAYBACK_TYPE_REMOTE) return null
         return player.currentPosition
