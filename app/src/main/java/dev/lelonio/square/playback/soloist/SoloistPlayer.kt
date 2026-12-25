@@ -595,14 +595,28 @@ class SoloistPlayer(
         output.finishTrackChange()
     }
 
-    /** Soloist hushed and waiting, now. */
+    /** Soloist hushed (and paused when not Connect-syncing a download), now. */
     private fun holdSoloist() {
         overlap?.cancel()
         overlap = null
         SoloistAudio.hush(true)
-        SoloistAudio.pauseAskedAt = android.os.SystemClock.elapsedRealtime()
-        SoloistEngine.pause()
+        if (!turns.synced || !turns.want) {
+            SoloistAudio.pauseAskedAt = android.os.SystemClock.elapsedRealtime()
+            SoloistEngine.pause()
+        }
     }
+
+    /**
+     * Soloist's early natural advance to the next track while FileVoice is
+     * still finishing the last few seconds of a downloaded track (because
+     * libpulse buffers 1.5-12s ahead). Held until FileVoice fires FileEnded so
+     * crossfades and track endings are never cut short.
+     */
+    private var deferredAdvance: SoloistEngine.State? = null
+
+    /** Timestamps (elapsedRealtime) used to distinguish remote PC seeks from local loads/seeks. */
+    private var lastFileSeekAt = 0L
+    private var fileLoadedAt = 0L
 
     /** Soloist's word on the song, once its music is what is heard. */
     private fun turned() {
@@ -616,6 +630,16 @@ class SoloistPlayer(
     private fun turn(event: Turns.Event) {
         fromFile ?: return
         if (local != null) return earlyWord(event)
+        if (event is Turns.Event.FileEnded && deferredAdvance != null && event.uri == turns.uri && !turns.repeatOne) {
+            val held = deferredAdvance!!
+            deferredAdvance = null
+            android.util.Log.i("SoloistPlayer", "releasing held Soloist advance to ${held.uri}")
+            // Reset Soloist to 0:00 of the next track so PC and streamed/file playback align cleanly.
+            lastFileSeekAt = android.os.SystemClock.elapsedRealtime()
+            SoloistEngine.seek(0)
+            follow(held)
+            return
+        }
         if (lead != null) {
             when (event) {
                 is Turns.Event.Soloist -> when {
@@ -637,10 +661,15 @@ class SoloistPlayer(
             if (on > 0) return goOnWithout(was, was.previous.size + on)
         }
         val was = turns
-        val step = Turns.step(turns, event, ::hasFile)
+        val step = Turns.step(
+            state = turns,
+            event = event,
+            sync = !dev.lelonio.square.playback.NetworkWatch.gone,
+            onPhone = ::hasFile,
+        )
         turns = step.state
         if (was.file != turns.file || was.serial != turns.serial) {
-            android.util.Log.i("SoloistPlayer", "turn: ${turns.uri} ${if (turns.file) "from its file" else "streamed"}, ${step.commands}")
+            android.util.Log.i("SoloistPlayer", "turn: ${turns.uri} ${if (turns.file) "from its file${if (turns.synced) " (Connect synced)" else ""}" else "streamed"}, ${step.commands}")
         }
         if (dev.lelonio.square.BuildConfig.GLASS_FLAGS && was.serial != turns.serial) noteTraffic()
         step.commands.forEach(::obey)
@@ -663,7 +692,17 @@ class SoloistPlayer(
     private fun obey(command: Turns.Command) {
         val voice = voice ?: return
         when (command) {
-            Turns.Command.SoloistPlay -> SoloistEngine.resume()
+            Turns.Command.SoloistPlay -> {
+                if (turns.file && turns.synced) {
+                    val filePos = voice.position()
+                    val soloistPos = state.anchor?.takeIf { state.anchorUri == turns.uri }?.now() ?: -1L
+                    if (soloistPos >= 0L && kotlin.math.abs(filePos - soloistPos) > 1_500L) {
+                        lastFileSeekAt = android.os.SystemClock.elapsedRealtime()
+                        SoloistEngine.seek(filePos)
+                    }
+                }
+                SoloistEngine.resume()
+            }
             // It waits once the end of its last song has gone out.
             Turns.Command.SoloistPause -> if (overlap == null) {
                 SoloistAudio.pauseAskedAt = android.os.SystemClock.elapsedRealtime()
@@ -671,7 +710,10 @@ class SoloistPlayer(
             }
             Turns.Command.SoloistNext -> SoloistEngine.next()
             Turns.Command.SoloistPrevious -> SoloistEngine.previous()
-            is Turns.Command.SoloistSeek -> SoloistEngine.seek(command.positionMs)
+            is Turns.Command.SoloistSeek -> {
+                lastFileSeekAt = android.os.SystemClock.elapsedRealtime()
+                SoloistEngine.seek(command.positionMs)
+            }
             is Turns.Command.SoloistHeard -> {
                 val over = overlapMs
                 overlapMs = 0
@@ -697,6 +739,7 @@ class SoloistPlayer(
             }
             is Turns.Command.FileLoad -> {
                 tail?.cancel()
+                fileLoadedAt = android.os.SystemClock.elapsedRealtime()
                 val started = startedFile
                 startedFile = null
                 if (started == command.uri && voice.uri == command.uri) {
@@ -793,6 +836,7 @@ class SoloistPlayer(
         overlap = null
         overlapMs = 0
         behind = null
+        deferredAdvance = null
         if (voice?.uri != null) voice.stop()
         filePlaying = false
         startedFile = null
@@ -952,6 +996,47 @@ class SoloistPlayer(
         next.uri?.let { lastNamed = it }
         if (lostBehindFile(next)) return
         val was = state
+        // While FileVoice plays a downloaded track with Soloist silently synced
+        // for Spotify Connect, libpulse's ahead buffer can let Soloist decode to
+        // the end of the track a few seconds before FileVoice reaches its end/crossfade.
+        // Hold that natural advance until FileVoice fires FileEnded so nothing is cut off.
+        if (inFile && turns.synced && !turns.moving && voice?.playing == true) {
+            val held = deferredAdvance
+            if (held != null) {
+                if (next.uri == held.uri) {
+                    deferredAdvance = next
+                    if (!next.playing && turns.want) turn(Turns.Event.Pause)
+                    return
+                }
+                // Another device skipped to a different track altogether: stop holding.
+                deferredAdvance = null
+            } else if (next.trackSerial != was.trackSerial && next.uri != null && next.uri != was.uri) {
+                val expectedNext = was.upcoming.firstOrNull()?.song?.uri
+                val leftMs = if (was.durationMs > 0L) was.durationMs - (voice.position()) else Long.MAX_VALUE
+                val aheadWindow = maxOf(SoloistAudio.aheadMs.toLong(), crossfadeMs(), 2_000L) + 3_500L
+                val recentFlush = android.os.SystemClock.elapsedRealtime() - SoloistAudio.flushedAt < 1_500L
+                if (next.uri == expectedNext && leftMs in 1L..aheadWindow && !recentFlush) {
+                    android.util.Log.i("SoloistPlayer", "holding Soloist early advance to ${next.uri} ($leftMs ms left on file)")
+                    deferredAdvance = next
+                    return
+                }
+            }
+            // Remote seek from PC / another Connect device while synced on the same track.
+            if (next.uri == was.uri && next.anchor != null && next.anchor != was.anchor &&
+                next.anchor.word && next.anchorUri == next.uri
+            ) {
+                val nowRt = android.os.SystemClock.elapsedRealtime()
+                if (nowRt - lastFileSeekAt > REMOTE_SEEK_GUARD_MS && nowRt - fileLoadedAt > REMOTE_SEEK_GUARD_MS) {
+                    val filePos = voice.position()
+                    val soloistPos = next.anchor.positionMs
+                    if (kotlin.math.abs(soloistPos - filePos) > REMOTE_SEEK_TOLERANCE_MS) {
+                        android.util.Log.i("SoloistPlayer", "syncing remote seek to $soloistPos ms (file was at $filePos ms)")
+                        lastFileSeekAt = nowRt
+                        voice.seek(soloistPos)
+                    }
+                }
+            }
+        }
         if (was.playing && !next.playing && next.status != "buffering") SoloistAudio.corkWasPause()
         // Behind a file there is no music of Soloist's to wait out.
         if (!inFile) holdUntilHeard(was, next)
@@ -1541,10 +1626,11 @@ class SoloistPlayer(
             (asContext || items.all { it.mediaMetadata.extras?.getString(EXTRA_CONTEXT_URI) == uri }) && !keepSmart
         }?.let(ContextSort::of)
         val position = localPosition
-        // A song played from its file is sent to wait: Soloist plays none of
-        // it, and the file starts where the play asked.
+        // A song played from its file: keep Soloist playing silently (hushed)
+        // when online so Spotify Connect shows live playback & progress on PC.
         val file = hasFile(current.mediaId)
-        val paused = !wantPlay || file
+        val syncFile = file && !dev.lelonio.square.playback.NetworkWatch.gone && !current.mediaId.startsWith("spotify:local:")
+        val paused = !wantPlay || (file && !syncFile)
         if (!paused) SoloistAudio.reclaim()
         turns = Turns.State(want = wantPlay, broken = refusedFile)
         if (!file && voice?.uri != null) {
@@ -1869,6 +1955,18 @@ class SoloistPlayer(
         // Another song, from one played from its file: the skip below is
         // Soloist's, which starts it by itself, and the file makes way.
         if (inFile) {
+            val held = deferredAdvance
+            if (held != null && index == currentIndex() + 1) {
+                deferredAdvance = null
+                endFile()
+                turns = turns.copy(want = true, moving = true)
+                wantPlay = true
+                lastFileSeekAt = android.os.SystemClock.elapsedRealtime()
+                SoloistEngine.seek(0)
+                follow(held)
+                return done()
+            }
+            deferredAdvance = null
             endFile()
             turns = turns.copy(want = true, moving = true)
             wantPlay = true
@@ -3078,6 +3176,12 @@ class SoloistPlayer(
 
         /** How long a queue put back waits for Soloist to sign in; see [preload]. */
         private const val PRELOAD_WAIT_MS = 60_000L
+
+        /** How long to ignore Soloist position_sync after local file load/seek before treating as remote seek. */
+        private const val REMOTE_SEEK_GUARD_MS = 2_500L
+
+        /** Minimum position delta before a Soloist position_sync seeks FileVoice. */
+        private const val REMOTE_SEEK_TOLERANCE_MS = 2_500L
 
         /** How long the shuffle mode asked for is shown before Soloist says it; see [askedShuffle]. */
         private const val ASKED_SHOWN_MS = 8_000L

@@ -165,8 +165,12 @@ object SoloistAudio {
     @Volatile
     var letGo = false
 
+    /** Monitor used to pace hushed Soloist PCM at 1x real-time and wake instantly on un-hush. */
+    private val hushGate = Object()
+
     fun letGoNow() {
         letGo = true
+        synchronized(hushGate) { hushGate.notifyAll() }
         pauseNow(keeping = false)
     }
 
@@ -196,6 +200,7 @@ object SoloistAudio {
             pauseNow(keeping = false)
         } else {
             hushed = false
+            synchronized(hushGate) { hushGate.notifyAll() }
             awaitingSound = true
             stamps.broken()
             // Shut by the fade a file came in over; see SoloistPlayer.overlap.
@@ -395,6 +400,7 @@ object SoloistAudio {
         var channels = 2
         var float = false
         var audioBytes = 0L
+        var hushNextNs = 0L
         synchronized(gate) {
             stopped = true
             needsStart = true
@@ -407,6 +413,7 @@ object SoloistAudio {
             val length = ByteBuffer.wrap(head, 8, 4).order(ByteOrder.LITTLE_ENDIAN).int
             when (head[4].toInt().toChar()) {
                 'H' -> {
+                    hushNextNs = 0L
                     val format = ByteArray(length).also { input.readFully(it) }
                     val b = ByteBuffer.wrap(format).order(ByteOrder.LITTLE_ENDIAN)
                     rate = b.int
@@ -421,13 +428,36 @@ object SoloistAudio {
                     openGap(float && SoloistEngine.skipFlagUp())
                 }
                 'A' -> {
-                    // Let go of for another player: thrown away, not queued
-                    // in the stopped output to be heard when it starts again.
-                    // Must read instead of skipBytes(): lseek on a POSIX FIFO fails with ESPIPE.
-                    if (letGo || hushed) {
+                    // Let go of for another player: thrown away immediately, not
+                    // queued in the stopped output. Must read instead of skipBytes():
+                    // lseek on a POSIX FIFO fails with ESPIPE.
+                    if (letGo) {
+                        hushNextNs = 0L
                         discardBytes(input, length, discardBuf)
                         continue
                     }
+                    // Hushed while FileVoice plays a downloaded track: discard PCM
+                    // silently, paced at exact playback speed so Soloist's Spotify
+                    // Connect clock ticks smoothly in sync with the phone without
+                    // sprinting ahead or leaking audio.
+                    if (hushed) {
+                        discardBytes(input, length, discardBuf)
+                        val frameBytes = (channels.coerceAtLeast(1) * if (float) 4 else 2).toDouble()
+                        val packetNanos = ((length / frameBytes) / rate.coerceAtLeast(1) / speed().coerceAtLeast(0.1) * 1_000_000_000.0).toLong()
+                        val nowNs = System.nanoTime()
+                        if (hushNextNs == 0L || nowNs - hushNextNs > 250_000_000L) hushNextNs = nowNs
+                        hushNextNs += packetNanos
+                        val waitNs = hushNextNs - nowNs
+                        if (waitNs > 1_000_000L) {
+                            synchronized(hushGate) {
+                                if (hushed && !letGo) {
+                                    runCatching { hushGate.wait(waitNs / 1_000_000L, (waitNs % 1_000_000L).toInt()) }
+                                }
+                            }
+                        }
+                        continue
+                    }
+                    hushNextNs = 0L
                     if (length > bytes.size) {
                         bytes = ByteArray(length)
                         direct = ByteBuffer.allocateDirect(length)
@@ -483,7 +513,7 @@ object SoloistAudio {
                 // one starts it again: a new stream opening after a change of
                 // song resumes too, and starting a running output faded it to
                 // nothing in the middle of the dissolve.
-                'R' -> { Log.i(TAG, "resume"); corkPlayedOn = false; resumeNow() }
+                'R' -> { hushNextNs = 0L; Log.i(TAG, "resume"); corkPlayedOn = false; resumeNow() }
                 // Soloist corks the stream while it loads the next song, a
                 // moment after the change of song's flush. That is no pause: the
                 // song being left is still coming, to be dissolved into the new
@@ -492,6 +522,7 @@ object SoloistAudio {
                 // Only a cork while Soloist is not playing, or not just after a
                 // change of song, stops the output.
                 'P' -> {
+                    hushNextNs = 0L
                     stamps.still(System.currentTimeMillis().toDouble(), playedMs())
                     val now = android.os.SystemClock.elapsedRealtime()
                     val changing = now - flushedAt < CHANGE_CORK_MS
@@ -511,6 +542,7 @@ object SoloistAudio {
                     awaitingSound = true
                 }
                 'F' -> {
+                    hushNextNs = 0L
                     val told = ByteArray(length).also { input.readFully(it) }
                     val at = if (length >= 8) ByteBuffer.wrap(told).order(ByteOrder.LITTLE_ENDIAN).long / 1000.0
                     else System.currentTimeMillis().toDouble()
@@ -536,11 +568,13 @@ object SoloistAudio {
                     if (length >= 8) stamps.stamp(ByteBuffer.wrap(told).order(ByteOrder.LITTLE_ENDIAN).long / 1000.0, playedMs())
                 }
                 'N' -> {
-                    gapOpen = false
-                    awaitingNew = false
-                    stamps.sound(playedMs(), surely = true)
-                    SoloistEngine.audioBegan(dissolved = true)
-                    newSongHeard.value++
+                    if (!hushed) {
+                        gapOpen = false
+                        awaitingNew = false
+                        stamps.sound(playedMs(), surely = true)
+                        SoloistEngine.audioBegan(dissolved = true)
+                        newSongHeard.value++
+                    }
                 }
                 'L' -> {
                     val told = ByteArray(length).also { input.readFully(it) }

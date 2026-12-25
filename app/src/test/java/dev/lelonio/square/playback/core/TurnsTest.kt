@@ -14,9 +14,15 @@ class TurnsTest {
      * skip starts the song it goes to, paused before or not; songs queued by
      * hand come first and are gone once reached; its order is its own.
      */
-    private class Phone(private val order: List<String>, private val files: Set<String>) {
+    private class Phone(
+        private val order: List<String>,
+        private val files: Set<String>,
+        private val sync: Boolean = false,
+    ) {
         var state = Turns.State()
         val heard = mutableListOf<String>()
+        val soloistSeeks = mutableListOf<Long>()
+        val fileSeeks = mutableListOf<Long>()
         private val hand = ArrayDeque<String>()
         private var at = 0
         private var now = order[0]
@@ -29,7 +35,7 @@ class TurnsTest {
         fun queue(uri: String) { hand.addLast(uri) }
 
         fun send(event: Event) {
-            val step = Turns.step(state, event) { it in files }
+            val step = Turns.step(state, event, sync = sync) { it in files }
             state = step.state
             step.commands.forEach(::run)
             assertFalse("both heard at once", playing && audible && filePlaying)
@@ -72,7 +78,8 @@ class TurnsTest {
                 Command.FilePlay -> filePlaying = true
                 Command.FilePause -> filePlaying = false
                 Command.FileStop -> { fileUri = null; filePlaying = false }
-                is Command.SoloistSeek, is Command.FileSeek -> Unit
+                is Command.SoloistSeek -> soloistSeeks += command.positionMs
+                is Command.FileSeek -> fileSeeks += command.positionMs
             }
         }
     }
@@ -203,5 +210,58 @@ class TurnsTest {
         assertEquals(emptyList<Command>(), paused.commands)
         val next = Turns.step(paused.state, Event.Soloist(song(2), moving.serial + 1, playing = false)) { it == song(1) }
         assertTrue(Command.SoloistPause in next.commands)
+    }
+
+    @Test fun syncedDownloadKeepsSoloistPlayingSilentlyAndSyncsControls() {
+        val phone = Phone(songs, setOf(song(1), song(2)), sync = true)
+        phone.start()
+        assertTrue(phone.filePlaying)
+        assertTrue("Soloist stays playing silently for Connect", phone.playing)
+        assertFalse("Soloist audio is hushed while file plays", phone.audible)
+
+        phone.send(Event.Pause)
+        assertFalse(phone.filePlaying)
+        assertFalse("Pausing phone pauses Soloist for Connect", phone.playing)
+
+        phone.send(Event.Play)
+        assertTrue(phone.filePlaying)
+        assertTrue("Resuming phone resumes Soloist for Connect", phone.playing)
+        assertFalse(phone.audible)
+
+        phone.send(Event.Seek(42_000L))
+        assertEquals(listOf(42_000L), phone.fileSeeks)
+        assertEquals(listOf(42_000L), phone.soloistSeeks)
+
+        // Remote pause & resume from PC control FileVoice too.
+        phone.pressedElsewhere(play = false)
+        assertFalse(phone.filePlaying)
+        phone.pressedElsewhere(play = true)
+        assertTrue(phone.filePlaying)
+        assertFalse(phone.audible)
+
+        // Moving to a streamed song un-hushes Soloist cleanly.
+        phone.songEnds() // song(2) downloaded
+        assertTrue(phone.filePlaying && phone.playing && !phone.audible)
+        phone.songEnds() // song(3) streamed
+        assertFalse(phone.filePlaying)
+        assertTrue(phone.playing && phone.audible)
+    }
+
+    @Test fun syncedDownloadRepeatOneSeeksSoloistToStart() {
+        val phone = Phone(songs, setOf(song(1)), sync = true)
+        phone.start()
+        phone.send(Event.RepeatOne(true))
+        phone.songEnds()
+        assertEquals(listOf(0L), phone.soloistSeeks)
+        assertTrue(phone.filePlaying && phone.playing && !phone.audible)
+    }
+
+    @Test fun localFileNeverSyncsSoloistEvenWhenSyncEnabled() {
+        val local = "spotify:local:a:b:c:10"
+        val phone = Phone(listOf(local) + songs, setOf(local), sync = true)
+        phone.start()
+        assertTrue(phone.filePlaying)
+        assertFalse("spotify:local cannot be played on Soloist", phone.playing)
+        assertFalse(phone.audible)
     }
 }
